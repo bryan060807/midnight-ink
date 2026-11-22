@@ -1,3 +1,4 @@
+import { exportBodyStudio } from '@/lib/body-studio-store';
 import { DatabaseError } from "@/lib/database";
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
@@ -68,7 +69,7 @@ async function handle(request:Request,context:{params:Promise<{path:string[]}>})
       return new NextResponse(worksheetSvg(id),{headers:{'Content-Type':'image/svg+xml; charset=utf-8','Content-Disposition':`attachment; filename="midnight-ink-${id}.svg"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}});
     }
     if(resource==='workspace'&&request.method==='GET')return json(await getWorkspace(profileId));
-    if(resource==='export'&&request.method==='GET')return NextResponse.json({formatVersion:1,exportedAt:new Date().toISOString(),...await getWorkspace(profileId)},{headers:{'Content-Disposition':'attachment; filename="midnight-ink-records.json"','Cache-Control':'no-store'}});
+    if(resource==='export'&&request.method==='GET')return NextResponse.json({formatVersion:1,exportedAt:new Date().toISOString(),...await getWorkspace(profileId),bodyStudio:await exportBodyStudio(profileId)},{headers:{'Content-Disposition':'attachment; filename="midnight-ink-records.json"','Cache-Control':'no-store'}});
     if(resource==='data'&&request.method==='DELETE'){
       const input=await body(request);if(input?.confirm!=='DELETE')throw new ApiError(400,'Confirm deletion with DELETE.');
       const result=await deleteUserData(profileId);

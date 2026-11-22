@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import { modules, lessons, exercises, techniqueCards } from "@/lib/curriculum";
 import DesignStudio from "./design-studio";
+import BodyStudio from "./body-studio";
 import PracticeStudio from "./practice-studio";
 import Academy from "./academy";
 import EquipmentManager from "./equipment-manager";
@@ -91,6 +92,7 @@ const navigation = [
   },
   { id: "coach", label: "AI Coach", href: "/coach", icon: MessageSquare },
   { id: "design", label: "Design Studio", href: "/design", icon: Palette },
+  { id: "body-studio", label: "Body Studio", href: "/body-studio", icon: Layers3 },
   { id: "equipment", label: "Equipment", href: "/equipment", icon: Wrench },
   { id: "progress", label: "Progress", href: "/progress", icon: TrendingUp },
   {
@@ -122,6 +124,7 @@ const pageInfo: Record<string, [string, string]> = {
     "From idea to ink.",
     "An open canvas for original flash, drawing, and stencil practice.",
   ],
+  "body-studio": ["Design with intention.", "Private, editable placement studies. Artist approval at every step."],
   equipment: [
     "Know your tools.",
     "Your equipment, your notes. Specifications stay honest.",
@@ -567,6 +570,7 @@ export default function StudioApp({ section }: { section: string }) {
                 {section === "design" && (
                   <DesignStudio designs={data.designs} onRefresh={refresh} />
                 )}
+                {section === "body-studio" && <BodyStudio key={data.profile.id} />}
                 {section === "coach" && <Coach data={data} refresh={refresh} />}
                 {section === "progress" && (
                   <Progress data={data} refresh={refresh} />

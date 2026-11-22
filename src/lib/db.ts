@@ -265,6 +265,10 @@ async function readWorkspace(profileId: string, db: Queryable) {
 export async function deleteUserData(profileId: string, db: Database | Queryable = getDatabase()) {
   await transaction(db,async tx => {
     if (!(await tx.query('SELECT "id" FROM "Profile" WHERE "id"=$1 FOR UPDATE', [profileId])).rowCount) throw new ApiError(404,'Workspace not found.');
+    // Body Studio is installed through a separately approved optional migration.
+    // Its private bytea assets, revisions and prompts cascade in this transaction.
+    if ((await tx.query(`SELECT to_regclass('"BodyStudioProject"') AS project`)).rows[0]?.project)
+      await tx.query('DELETE FROM "BodyStudioProject" WHERE "profileId"=$1', [profileId]);
     for (const table of ['PracticePhoto','SkillAssessment','PracticeSession','Equipment','DesignProject','Goal','CoachingSession','LessonProgress'] as const)
       await tx.query(`DELETE FROM "${table}" WHERE "profileId"=$1`, [profileId]);
     const stamp = now();

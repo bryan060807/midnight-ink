@@ -9,6 +9,7 @@ const destinations = [
   "practice",
   "coach",
   "design",
+  "body-studio",
   "equipment",
   "progress",
   "library",
