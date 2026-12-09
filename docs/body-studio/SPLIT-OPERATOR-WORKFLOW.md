@@ -50,3 +50,6 @@ Real PostgreSQL/browser tests are NOT YET RUN. A successful bootstrap, pg_isread
 ## Cleanup stays operator-managed
 
 The original exact cleanup scope remains in DISPOSABLE-ENVIRONMENT-PROPOSAL.md. Use recorded engine/container/network IDs and validate them from the authorized operator session before any removal. Codex will not issue Docker cleanup calls. Keep the container running during testing; retain evidence and isolated build/download artifacts. No prune, shared resource change, production operation or additional approval is implied.
+# Dedicated browser harness preparation
+
+After the operator-verified 26/26 PostgreSQL run `603f0f0ad0984a8f92c167f22026c5b5`, use the separately guarded [browser harness instructions](BROWSER-ACCEPTANCE-HARNESS.md) for the proposed next operator step. Preparation has not executed that step. The wrapper repeats receipt/SQL identity checks, creates a fresh retained browser schema, starts only owned loopback services, and does not invoke legacy automatic schema teardown. Production remains excluded.

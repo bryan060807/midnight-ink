@@ -11,12 +11,15 @@ import { acceptanceTarget as target, AcceptanceGateError, assertAcceptanceSchema
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const runId = randomUUID().replaceAll('-', '');
+const designMode = process.env.DESIGN_STUDIO_ACCEPTANCE_APPROVED === target.marker;
+const resumeRunId = process.env.DESIGN_STUDIO_ACCEPTANCE_RESUME_RUN;
 const schema = `test_bs_${runId}`, scratch = `test_bs_rollback_${runId}`;
 let phase = 'configuration';
 let control: Client | undefined, installation: Client | undefined;
 let closeApp: (() => Promise<void>) | undefined;
 let evidenceDirectory: string | undefined;
 const report: Record<string, unknown> = { version: 1, runId, preparedFor: 'real-postgresql-only',
+  designStudioAcceptance: designMode,
   target: { host: '127.0.0.1', port: 55439, database: target.database, role: target.role },
   schemas: [{ name: schema, state: 'planned' }, { name: scratch, state: 'planned' }],
   checks: [] as { name: string; status: string }[], cleanup: 'NOT RUN; retain both recorded schemas and evidence for operator review',
@@ -82,7 +85,9 @@ async function createOwnedSchema(name: string, isScratch: boolean, postgresIP: s
 
 try {
   if (process.argv.length !== 2 || path.resolve(process.cwd()) !== root || process.env.NODE_ENV !== 'test' ||
-      process.env.BODY_STUDIO_ACCEPTANCE_APPROVED !== target.marker || process.env.DATABASE_URL !== undefined || process.env.DATABASE_SCHEMA !== undefined ||
+      process.env.BODY_STUDIO_ACCEPTANCE_APPROVED !== target.marker ||
+      (process.env.DESIGN_STUDIO_ACCEPTANCE_APPROVED !== undefined && !designMode) || process.env.DATABASE_URL !== undefined || process.env.DATABASE_SCHEMA !== undefined ||
+      (resumeRunId !== undefined && (!designMode || !/^[a-f0-9]{32}$/.test(resumeRunId))) ||
       ['OPENAI_API_KEY','PGHOST','PGPORT','PGUSER','PGPASSWORD','PGDATABASE','PGSERVICE','PGOPTIONS','PGSSLROOTCERT','DATABASE_SSL_CA_FILE'].some(k => process.env[k] !== undefined)) {
     throw new AcceptanceGateError('isolated_environment_rejected');
   }
@@ -117,6 +122,8 @@ try {
     { filename: 'docs/body-studio/migrations/004_body_studio.sql', sha256: hash(stagedSql), registration: 'standalone-test-only' }];
   await saveReport();
 
+  let designSql: string | undefined;
+  if (!resumeRunId) {
   await createOwnedSchema(schema, false, receipts.postgresIP);
   process.env.DATABASE_URL = url; // Test URL only, in this isolated process after independent identity gate.
   process.env.DATABASE_SCHEMA = schema;
@@ -196,19 +203,74 @@ try {
   phase = 'real_store_cases';
   await runPostgresAcceptanceCases({ db, schema, check });
 
+  if (designMode) {
+    const { prepareDesignAcceptanceSql, runDesignPostgresAcceptanceCases } = await import('./design-postgres-acceptance');
+    const original = await readFile(path.join(root, 'docs/design-studio/migrations/006_design_studio.sql'), 'utf8');
+    designSql = prepareDesignAcceptanceSql(original);
+    (report.migrations as unknown[]).push({ filename: 'docs/design-studio/migrations/006_design_studio.sql', sha256: hash(original),
+      derivedSha256: hash(designSql), derivation: 'only final GRANT recipient midnight_ink_app replaced by existing mi_bs_test', registration: 'standalone-test-only' });
+    await saveReport();
+    await check('standalone_design_studio_006_installation', async () => { await installation!.query(designSql!); });
+    await runDesignPostgresAcceptanceCases({ db, schema, check, evidenceDirectory: evidenceDirectory! });
+  }
+  } else {
+    phase = 'resume_prior_evidence';
+    const { prepareDesignAcceptanceSql, validateDesignResumeReport } = await import('./design-postgres-acceptance');
+    const original = await readFile(path.join(root, 'docs/design-studio/migrations/006_design_studio.sql'), 'utf8');
+    designSql = prepareDesignAcceptanceSql(original);
+    (report.migrations as unknown[]).push({ filename: 'docs/design-studio/migrations/006_design_studio.sql',sha256:hash(original),derivedSha256:hash(designSql),derivation:'only final GRANT recipient midnight_ink_app replaced by existing mi_bs_test',registration:'standalone-test-only' });
+    const priorFile=path.join(evidenceRoot,`postgres-acceptance-${resumeRunId}`,'results.json');
+    const priorInput=await boundedReceipt(priorFile);
+    const prior=validateDesignResumeReport(priorInput,resumeRunId,report.migrations as {filename:string;sha256:string}[],receipts);
+    assertAcceptanceSchema(prior.schemas[0].name,resumeRunId,false);
+    assertAcceptanceSchema(prior.schemas[1].name,resumeRunId,true);
+    for(const retained of prior.schemas){const r=(await control.query('SELECT pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname=$1',[retained.name])).rows[0];if(r?.owner!==target.role)throw new AcceptanceGateError('schema_owner_rejected');}
+    report.resume={priorRunId:resumeRunId,priorResultsSha256:hash(JSON.stringify(priorInput)),reusedPassedChecks:33,retainedPriorScratch:prior.schemas[1].name};
+    (report.schemas as {name:string;state:string}[])[0]={name:prior.schemas[0].name,state:'created-retained'};
+    report.checks=prior.checks.slice(0,33).map(c=>({...c,reusedFromRun:resumeRunId}));
+    await saveReport();
+  }
+
+  // Primary store cases are finished. Release their pools before allocating
+  // scratch connections under the existing restricted role connection limit.
+  await closeApp();
   await createOwnedSchema(scratch, true, receipts.postgresIP);
   await check('standalone_migration_failure_rolls_back_ddl', async () => {
     const scratchDb = createDatabase(url, { schema: scratch });
     const scratchClient = newConnection(url, scratch);
+    let step='baseline';
     try {
       await applyMigrations(scratchDb);
+      step='scratch_connection';
       await scratchClient.connect();
+      step='body_injected_failure';
       let failed = false;
       try { await scratchClient.query(stagedSql.replace(/^COMMIT;\s*$/m, 'SELECT 1/0;\nCOMMIT;')); }
-      catch (error) { failed = (error as {code?: string}).code === '22012'; }
+      catch (error) { const code=(error as {code?:string}).code;failed=code==='22012';report.rollbackProbe={step,sqlstate:/^[A-Z0-9]{5}$/.test(code??'')?code:'unclassified'}; }
       await scratchClient.query('ROLLBACK');
+      step='body_absence';
       const found = (await scratchClient.query("SELECT COUNT(*)::integer AS n FROM pg_tables WHERE schemaname=current_schema() AND tablename LIKE 'BodyStudio%'")).rows[0].n;
       if (!failed || found !== 0) throw new Error();
+      if (designSql) {
+        step='body_prerequisite_install';
+        await scratchClient.query(stagedSql);
+        step='design_injected_failure';
+        let designFailed = false;
+        try { await scratchClient.query(designSql.replace(/^COMMIT;\s*$/m, 'SELECT 1/0;\nCOMMIT;')); }
+        catch (error) { const code=(error as {code?:string}).code;designFailed=code==='22012';report.rollbackProbe={step,sqlstate:/^[A-Z0-9]{5}$/.test(code??'')?code:'unclassified'}; }
+        await scratchClient.query('ROLLBACK');
+        step='design_absence';
+        const { designRollbackCatalogTables,assertDesignRollbackCatalog }=await import('./design-postgres-acceptance');
+        const remaining=(await scratchClient.query('SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND tablename=ANY($1::text[]) ORDER BY tablename',[designRollbackCatalogTables])).rows.map(row=>String(row.tablename));
+        report.rollbackCatalog={checkedTables:designRollbackCatalogTables,remainingTables:remaining};
+        if (!designFailed) throw new Error();
+        assertDesignRollbackCatalog(remaining);
+      }
+      report.rollbackProbe={step:'complete',bodyRollbackVerified:true,designRollbackVerified:Boolean(designSql)};
+    } catch(error) {
+      const code=(error as {code?:string}).code;
+      report.rollbackFailure={step,sqlstate:/^[A-Z0-9]{5}$/.test(code??'')?code:'unclassified'};
+      throw error;
     } finally { await scratchClient.end().catch(() => {}); await scratchDb.end(); }
   });
   await verifyAcceptanceIdentity(control, receipts.postgresIP);

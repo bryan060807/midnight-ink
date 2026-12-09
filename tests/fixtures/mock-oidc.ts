@@ -66,9 +66,14 @@ export async function startMockOidc(
     clientId?: string;
     callbackUri?: string;
     host?: string;
+    acceptanceRunId?: string;
   } = {},
 ): Promise<MockIssuer> {
   const host = options.host ?? "127.0.0.1";
+  if (options.acceptanceRunId !== undefined &&
+      (!/^[a-f0-9]{32}$/.test(options.acceptanceRunId) || host !== '127.0.0.1' || options.port !== 3227 ||
+       options.callbackUri !== 'http://localhost:3117/auth/aibry-id/callback'))
+    throw new Error('Unexpected browser acceptance issuer configuration.');
   if (!["127.0.0.1", "localhost", "::1"].includes(host))
     throw new Error("The mocked OIDC issuer is loopback-only.");
   const clientId = options.clientId ?? "midnight-ink-public-web";
@@ -91,6 +96,7 @@ export async function startMockOidc(
   };
   let issuer = "";
   const server = createServer(async (request, response) => {
+    if (options.acceptanceRunId) response.setHeader('x-body-studio-acceptance-run', options.acceptanceRunId);
     try {
       const url = new URL(request.url ?? "/", issuer);
       if (url.pathname === "/.well-known/openid-configuration") {

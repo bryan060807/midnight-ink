@@ -1,9 +1,9 @@
 import { promptApprovalSchema, type PromptApproval } from './body-studio-optimizer';
 export type ProviderCapabilities={optimization:boolean;generation:boolean;editing:boolean;references:boolean;transparency:boolean;masks:boolean;evaluation:boolean};
-export type GenerationInput={approval:PromptApproval;consent:boolean;references:Uint8Array[];signal?:AbortSignal};
+export type GenerationInput={approval:PromptApproval;consent:boolean;references:Uint8Array[];operation?:'generate'|'edit'|'regenerate';size?:'1024x1024'|'1024x1536'|'1536x1024';signal?:AbortSignal};
 export type GenerationResult={bytes:Uint8Array;mimeType:'image/png';provenance:'demo'|'provider';evaluation:{status:'artist-review-required';findings:string[]}};
 export interface BodyStudioProvider {id:string;capabilities:ProviderCapabilities;generate(input:GenerationInput):Promise<GenerationResult>}
-export class BodyProviderError extends Error {constructor(public readonly category:'unavailable'|'approval_required'|'consent_required'|'unsupported'|'cancelled'|'timeout'|'provider_failure'){super(category);this.name='BodyProviderError';}}
+export class BodyProviderError extends Error {constructor(public readonly category:'unavailable'|'approval_required'|'consent_required'|'unsupported'|'cancelled'|'timeout'|'provider_failure'|'rate_limited'|'invalid_output'){super(category);this.name='BodyProviderError';}}
 export const unavailableProvider:BodyStudioProvider={id:'unavailable',capabilities:{optimization:false,generation:false,editing:false,references:false,transparency:false,masks:false,evaluation:false},async generate(){throw new BodyProviderError('unavailable');}};
 /** Explicit test/demo adapter accepts only caller-supplied fixture bytes. Never selected by runtime configuration. */
 export function createDemoProvider(fixture:Uint8Array):BodyStudioProvider {return {id:'demo-fixture',capabilities:{optimization:false,generation:true,editing:false,references:false,transparency:true,masks:false,evaluation:false},async generate(input){if(input.signal?.aborted)throw new BodyProviderError('cancelled');return {bytes:fixture,mimeType:'image/png',provenance:'demo',evaluation:{status:'artist-review-required',findings:['Demonstration fixture; no AI generation or reference comparison was performed.']}};}};}

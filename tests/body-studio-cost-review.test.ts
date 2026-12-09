@@ -1,0 +1,9 @@
+import {describe,it,expect} from 'vitest';
+import {canApproveCost,costApprovalMessage,type CostReview} from '../src/lib/body-studio-cost-review';
+const quote:CostReview={estimatedMaxCostUsd:.03,currency:'USD',tier:'budget',provider:'configured',model:'image-model',budget:{limitUsd:5,usedUsd:1,remainingUsd:4,warningUsd:1,warning:false}};
+describe('explicit paid request review',()=>{
+ it('discloses exact maximum, model, tier, remaining budget and cancellation caveat',()=>{const message=costApprovalMessage(quote,'generate');expect(message).toContain('US$0.0300');expect(message).toContain('US$4.00');expect(message).toContain('image-model');expect(message).toContain('budget');expect(message).toContain('cancelled');expect(message).toContain('No automatic retries or quality upgrades');});
+ it('blocks absent, unknown, zero, nonfinite, and over-budget prices',()=>{expect(canApproveCost(null)).toBe(false);for(const cost of [0,-1,Number.NaN,Infinity,4.01])expect(canApproveCost({...quote,estimatedMaxCostUsd:cost})).toBe(false);});
+ it('allows exact free local segmentation without a paid ledger, rejecting free remote claims',()=>{expect(canApproveCost({...quote,provider:'local',model:'u2netp',estimatedMaxCostUsd:0,budget:null})).toBe(true);expect(canApproveCost({...quote,provider:'remote',estimatedMaxCostUsd:0,budget:null})).toBe(false);expect(canApproveCost({...quote,provider:'local',model:'unknown',estimatedMaxCostUsd:0,budget:null})).toBe(false);});
+ it('allows only explicitly priced requests within remaining allowance',()=>{expect(canApproveCost(quote)).toBe(true);expect(canApproveCost({...quote,estimatedMaxCostUsd:4})).toBe(true);});
+});

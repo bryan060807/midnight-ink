@@ -141,3 +141,6 @@ Complete preserved worktree file list (21):
 - tests/body-studio-images.test.ts
 - tests/body-studio-store.test.ts
 - tests/body-studio.test.ts
+# Browser acceptance harness preparation — 2026-11-22
+
+Prepared a dedicated guarded operator launcher, isolated application source/build, mock OIDC, fresh retained schema lifecycle, three viewport browser scenarios and byte-level synthetic export assertions. See [operator instructions](BROWSER-ACCEPTANCE-HARNESS.md). This preparation does not run servers, browser tests, migrations, fixtures, schema creation or cleanup. Existing operator PostgreSQL result remains 26/26 PASS, run `603f0f0ad0984a8f92c167f22026c5b5`; browser acceptance remains NOT VERIFIED. Production Body Studio remains NOT deployed. Static checks are recorded in the implementation handoff; existing historical evidence below is preserved.

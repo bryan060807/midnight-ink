@@ -1,0 +1,19 @@
+import { beforeEach,describe,expect,it,vi } from 'vitest';
+import { ApiError } from '../src/lib/errors';
+const mocks=vi.hoisted(()=>({identity:vi.fn(),list:vi.fn(),get:vi.fn(),asset:vi.fn(),transfer:vi.fn(),fromBody:vi.fn(),generate:vi.fn()}));
+vi.mock('../src/lib/auth',()=>({getRequestIdentity:mocks.identity}));
+vi.mock('../src/lib/design-studio-store',()=>({listDesigns:mocks.list,getDesign:mocks.get,readDesignAsset:mocks.asset,designToBody:mocks.transfer,bodyToDesign:mocks.fromBody,deleteDesign:vi.fn(),deleteFlashSheet:vi.fn(),duplicateDesign:vi.fn(),patchDesign:vi.fn(),restoreDesign:vi.fn(),saveDesignImage:vi.fn(),saveFlashSheet:vi.fn(),listFlashSheets:vi.fn(),bodyDesignLinks:vi.fn()}));
+vi.mock('../src/lib/design-studio-generation',()=>({generateDesign:mocks.generate}));
+vi.mock('../src/lib/artwork-ai',()=>({artworkAiCapabilities:()=>({generation:true})}));
+import { GET,POST } from '../src/app/api/design-studio/[[...path]]/route';
+const id='00000000-0000-4000-8000-000000000001';
+const context=(path:string[])=>({params:Promise.resolve({path})});
+beforeEach(()=>{vi.clearAllMocks();mocks.identity.mockResolvedValue({mode:'authenticated',profileId:'alice'});mocks.list.mockResolvedValue([]);mocks.asset.mockResolvedValue({bytes:Buffer.from([1,2]),mimeType:'image/png'});});
+describe('private Design Studio API boundary',()=>{
+ it('denies unauthenticated artwork and capabilities',async()=>{mocks.identity.mockResolvedValue({mode:'demo'});for(const path of [['designs'],['assets',id],['capabilities']]){const response=await GET(new Request('http://localhost/api/design-studio/'+path.join('/')),context(path));expect(response.status).toBe(401);}expect(mocks.list).not.toHaveBeenCalled();expect(mocks.asset).not.toHaveBeenCalled();});
+ it('scopes library queries to the authenticated owner',async()=>{const response=await GET(new Request('http://localhost/api/design-studio/designs'),context(['designs']));expect(response.status).toBe(200);expect(mocks.list).toHaveBeenCalledWith('alice');expect(response.headers.get('cache-control')).toBe('private, no-store');});
+ it('serves image bytes privately with no public cache',async()=>{const response=await GET(new Request('http://localhost/api/design-studio/assets/'+id),context(['assets',id]));expect(response.status).toBe(200);expect(mocks.asset).toHaveBeenCalledWith('alice',id);expect(response.headers.get('content-type')).toBe('image/png');expect(response.headers.get('vary')).toBe('Cookie');expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([1,2]);});
+ it('does not reveal cross-owner artwork',async()=>{mocks.asset.mockRejectedValue(new ApiError(404,'Artwork not found.'));mocks.identity.mockResolvedValue({mode:'authenticated',profileId:'bob'});const response=await GET(new Request('http://localhost/api/design-studio/assets/'+id),context(['assets',id]));expect(response.status).toBe(404);expect(mocks.asset).toHaveBeenCalledWith('bob',id);});
+ it('passes the owner and intended project to the atomic transfer',async()=>{mocks.transfer.mockResolvedValue({id});const response=await POST(new Request('http://localhost/api/design-studio/designs/'+id+'/body-studio',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({projectId:id,expectedVersion:3,layerId:id})}),context(['designs',id,'body-studio']));expect(response.status).toBe(201);expect(mocks.transfer).toHaveBeenCalledWith('alice',id,{projectId:id,expectedVersion:3,layerId:id});});
+ it('returns 401 on expired sessions before a generation call',async()=>{mocks.identity.mockResolvedValue({mode:'demo'});const response=await POST(new Request('http://localhost/api/design-studio/generate',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}),context(['generate']));expect(response.status).toBe(401);expect(mocks.generate).not.toHaveBeenCalled();});
+});

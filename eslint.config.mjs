@@ -13,6 +13,7 @@ export default defineConfig([
   },
   globalIgnores([
     ".next/**",
+    "output/**",
     "node_modules/**",
     ".data/**",
     "test-results/**",

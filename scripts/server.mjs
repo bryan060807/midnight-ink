@@ -2,7 +2,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { isIP } from "node:net";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import nextEnv from "@next/env";
+import {loadRuntimeEnvironment,imageEnvironmentPresence,observeCapabilities} from "./runtime-image-environment.mjs";
 
 const projectDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 class RuntimeConfigurationError extends Error {}
@@ -89,14 +89,16 @@ export function verifyReadiness(config, env = process.env) {
 export async function startServer(args = process.argv.slice(2)) {
   const dev = args.includes("--dev");
   process.env.NODE_ENV ||= dev ? "development" : "production";
-  nextEnv.loadEnvConfig(projectDirectory, dev);
+  loadRuntimeEnvironment(projectDirectory, dev);
   const config = resolveRuntimeConfig(process.env, args);
   const { default: next } = await import("next");
   const app = next(config);
   await app.prepare();
+  console.info(JSON.stringify({event:'body_studio_environment',phase:'request_handler_ready',presence:imageEnvironmentPresence()}));
   const handle = app.getRequestHandler();
   const sockets = new Set();
   const server = createServer((request, response) => {
+    observeCapabilities(request,response);
     Promise.resolve(handle(request, response)).catch(() => {
       // Request URLs can contain OIDC codes. Never print URLs, headers, or errors here.
       if (!response.headersSent) response.writeHead(500, { "Content-Type": "text/plain" });

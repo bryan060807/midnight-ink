@@ -7,3 +7,8 @@ node_modules/
 test-results/
 playwright-report/
 coverage/
+
+# Local release and validation artifacts (retain on disk)
+/output/
+/.playwright-cli/
+/%SystemDrive%/

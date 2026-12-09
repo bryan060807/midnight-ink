@@ -1,0 +1,9 @@
+import { describe, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
+import { segmentLocalArtwork } from '../src/lib/body-studio-local-segmentation';
+import { quoteBodyOperation } from '../src/lib/body-studio-ai-routing';
+describe('optional local segmentation boundary',()=>{
+ it('routes locally for zero provider cost without any price configuration',()=>{expect(quoteBodyOperation({operation:'isolate',tier:'draft',sourceAssetId:'art',referenceIds:[]},{BODY_STUDIO_SEGMENTATION_PROVIDER:'local'})).toMatchObject({provider:'local',estimatedMaxCostUsd:0});});
+ it('sends only PNG bytes to fixed loopback and preserves source pixels with explicit mask',async()=>{const original=await sharp(Buffer.from([9,8,7,128,6,5,4,255]),{raw:{width:2,height:1,channels:4}}).png().toBuffer();const mask=await sharp(Buffer.from([255,0]),{raw:{width:2,height:1,channels:1}}).png().toBuffer();const fetcher=vi.fn<typeof fetch>().mockResolvedValue(new Response(new Uint8Array(mask),{headers:{'Content-Type':'image/png'}}));const output=await segmentLocalArtwork(original,new AbortController().signal,fetcher);expect([...await sharp(output).ensureAlpha().raw().toBuffer()]).toEqual([9,8,7,128,6,5,4,0]);expect(fetcher.mock.calls[0][0]).toBe('http://127.0.0.1:8199/segment');expect(new Headers(fetcher.mock.calls[0][1]?.headers).has('Authorization')).toBe(false);});
+ it('does not retry or fall back to cloud when local inference is unavailable',async()=>{const original=await sharp({create:{width:1,height:1,channels:4,background:'#fff'}}).png().toBuffer();const fetcher=vi.fn<typeof fetch>().mockResolvedValue(new Response('',{status:503}));await expect(segmentLocalArtwork(original,new AbortController().signal,fetcher)).rejects.toMatchObject({category:'unavailable'});expect(fetcher).toHaveBeenCalledTimes(1);});
+});

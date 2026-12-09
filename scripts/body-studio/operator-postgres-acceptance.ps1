@@ -1,8 +1,9 @@
 # Operator-executable, approval-gated real PostgreSQL tests. No Docker/browser/cleanup calls.
 [CmdletBinding()]
-param([switch]$ApprovedPostgresAcceptance)
-if (-not $ApprovedPostgresAcceptance) { throw 'Use -ApprovedPostgresAcceptance only for the already-approved disposable target and synthetic test writes.' }
+param([switch]$ApprovedPostgresAcceptance,[switch]$ApprovedDesignStudioAcceptance,[ValidatePattern('^[a-f0-9]{32}$')][string]$ResumeDesignStudioRun)
+if ([bool]$ApprovedPostgresAcceptance -eq [bool]$ApprovedDesignStudioAcceptance) { throw 'Select exactly one approved Body Studio or Design Studio disposable acceptance mode.' }
 $ErrorActionPreference='Stop'
+if ($ResumeDesignStudioRun -and -not $ApprovedDesignStudioAcceptance) { throw 'Resume requires the Design Studio approval mode.' }
 $bsPrivate='C:\Users\bryan\aibry\projects\.validation\midnight-ink-bs-acceptance-20261121\private'
 $bsCategory='protected_credential_file_unavailable'
 try {
@@ -22,6 +23,8 @@ try {
     TEST_DATABASE_URL=('postgresql://mi_bs_test:'+$bsPassword+'@127.0.0.1:55439/midnight_ink_body_studio_test?sslmode=disable')
     NODE_ENV='test'; BODY_STUDIO_ACCEPTANCE_APPROVED='b253861e-7b07-4c1f-a503-7c8c3d2168ad'
   }
+  if ($ApprovedDesignStudioAcceptance) { $bsChildEnv['DESIGN_STUDIO_ACCEPTANCE_APPROVED']='b253861e-7b07-4c1f-a503-7c8c3d2168ad' }
+  if ($ResumeDesignStudioRun) { $bsChildEnv['DESIGN_STUDIO_ACCEPTANCE_RESUME_RUN']=$ResumeDesignStudioRun }
   foreach ($bsName in 'SystemRoot','WINDIR','ComSpec','PATH','PATHEXT','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA') {
     $bsValue=[Environment]::GetEnvironmentVariable($bsName,'Process')
     if ($null -ne $bsValue) { $bsChildEnv[$bsName]=$bsValue }

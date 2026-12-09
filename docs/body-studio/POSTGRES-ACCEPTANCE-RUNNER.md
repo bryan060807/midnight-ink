@@ -1,5 +1,22 @@
 # Guarded real-PostgreSQL acceptance runner
 
+## Design Studio 006 extension — 2026-12-05
+
+The same protected wrapper now accepts exactly one of the original Body Studio switch or the Design Studio switch. To run the original Body cases plus additive 006 real-store acceptance in a **fresh retained schema**, after the read-only identity verifier passes in the original DPAPI-owning Windows session:
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\bryan\aibry\projects\midnight-ink'
+& .\scripts\body-studio\operator-postgres-acceptance.ps1 -ApprovedDesignStudioAcceptance
+```
+
+This retains the original receipt, endpoint, restricted-role, schema-journaling, bounded child and no-cleanup protections. It does not start/restart Docker, use production, load private app configuration or send any provider request. The original `-ApprovedPostgresAcceptance` path is unchanged.
+
+The Design extension applies 006 only after baseline and 004 acceptance. Its test-only SQL differs **only** in the final GRANT recipient: `midnight_ink_app` becomes the existing `mi_bs_test`; both original and derived hashes and the exact derivation are recorded. Standalone BEGIN/COMMIT remain intact. No test role or permission is created or broadened.
+
+Additional real PostgreSQL checks cover the five-table catalog and deferred owner revision integrity, normalized immutable original bytes/alpha through a new connection, owner denial, revisions/stale-save/concurrent updates/restoration, canonical flash persistence and selected threshold, direct studio transfer and source provenance, placement transform preservation, standalone generation through a mocked in-process transport, historical price/budget settings ignored, durable duplicate receipts and provider-failure receipts without retries. The scratch schema additionally checks 006 rollback on injected DDL failure while retaining 004.
+
+The mock replaces `fetch` only within this isolated process, uses a fixed fake key, verifies the expected provider destination without opening a socket, suppresses routine provider console metadata to preserve the wrapper's fixed JSON contract, and restores all overrides. This is real storage with a mocked provider, not live-provider or authenticated HTTP acceptance. Evidence includes `design-schema-catalog.json` plus the existing results/events files. Success uses the existing `POSTGRES_ACCEPTANCE_PASSED` status with the larger check count; inspect recorded migration hashes to identify Design mode. This extension has not been executed merely by editing these files.
+
 2026-11-22. **Prepared for operator review; real PostgreSQL cases have NOT been executed in this preparation task.** Operator reports PG_INVARIANTS_PASSED, NETWORK_REPAIR_CHECKS_PASSED and READ_ONLY_DATABASE_IDENTITY_PASSED for the approved target. These reports do not replace this runner's own SQL identity gate.
 
 ## Exact operator command
