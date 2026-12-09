@@ -1,6 +1,6 @@
 import { promptApprovalSchema, type PromptApproval } from './body-studio-optimizer';
 export type ProviderCapabilities={optimization:boolean;generation:boolean;editing:boolean;references:boolean;transparency:boolean;masks:boolean;evaluation:boolean};
-export type GenerationInput={approval:PromptApproval;consent:boolean;references:Uint8Array[];operation?:'generate'|'edit'|'regenerate';size?:'1024x1024'|'1024x1536'|'1536x1024';signal?:AbortSignal};
+export type GenerationInput={approval:PromptApproval;consent:boolean;references:Uint8Array[];operation?:'generate'|'edit'|'regenerate';size?:'1024x1024'|'1024x1536'|'1536x1024';background?:'transparent'|'opaque'|'auto';planning?:'low'|'medium'|'high';signal?:AbortSignal};
 export type GenerationResult={bytes:Uint8Array;mimeType:'image/png';provenance:'demo'|'provider';evaluation:{status:'artist-review-required';findings:string[]}};
 export interface BodyStudioProvider {id:string;capabilities:ProviderCapabilities;generate(input:GenerationInput):Promise<GenerationResult>}
 export class BodyProviderError extends Error {constructor(public readonly category:'unavailable'|'approval_required'|'consent_required'|'unsupported'|'cancelled'|'timeout'|'provider_failure'|'rate_limited'|'invalid_output'){super(category);this.name='BodyProviderError';}}

@@ -29,15 +29,17 @@ export function configuredBodyProvider(env:Environment=process.env,fetcher:typeo
     if(input.references.length>4||input.references.some(bytes=>!bytes.length||bytes.length>BODY_STUDIO_MAX_UPLOAD))throw new BodyProviderError('unsupported');
     const editing=input.operation==='edit'||input.operation==='regenerate'||input.references.length>0;
     if((input.operation==='edit'||input.operation==='regenerate')&&!input.references.length)throw new BodyProviderError('unsupported');
+    const background=input.background??'transparent';
+    const complexity=input.planning??(quality==='low'?'low':'medium');
     let requestBody:BodyInit;
     const requestHeaders:Record<string,string>={Authorization:`Bearer ${key}`};
     if(editing){
-      const form=new FormData();form.set('model',model);form.set('prompt',input.approval.optimized);form.set('n','1');form.set('size',input.size??'1024x1024');form.set('quality',quality);form.set('complexity',quality==='low'?'low':'medium');form.set('background','transparent');form.set('output_format','png');
+      const form=new FormData();form.set('model',model);form.set('prompt',input.approval.optimized);form.set('n','1');form.set('size',input.size??'1024x1024');form.set('quality',quality);form.set('complexity',complexity);form.set('background',background);form.set('output_format','png');
       for(const [i,bytes] of input.references.entries())form.append('image[]',new Blob([new Uint8Array(bytes)],{type:'image/png'}),`reference-${i}.png`);
       requestBody=form;
     }else{
       requestHeaders['Content-Type']='application/json';
-      requestBody=JSON.stringify({model,prompt:input.approval.optimized,n:1,size:input.size??'1024x1024',quality,complexity:quality==='low'?'low':'medium',background:'transparent',output_format:'png'});
+      requestBody=JSON.stringify({model,prompt:input.approval.optimized,n:1,size:input.size??'1024x1024',quality,complexity,background,output_format:'png'});
     }
     const response=await fetcher(`https://api.openai.com/v1/images/${editing?'edits':'generations'}`,{method:'POST',headers:requestHeaders,body:requestBody,signal:input.signal,redirect:'error'});
     await requireSuccess(response);
@@ -46,7 +48,7 @@ export function configuredBodyProvider(env:Environment=process.env,fetcher:typeo
     if(!result.success)throw new BodyProviderError('invalid_output');
     const encoded=result.data.data[0].b64_json;
     if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length%4!==0)throw new BodyProviderError('invalid_output');
-    const image=await validateProviderPng(Buffer.from(encoded,'base64'));
+    const image=await validateProviderPng(Buffer.from(encoded,'base64'),background);
     return {bytes:image,mimeType:'image/png',provenance:'provider',evaluation:{status:'artist-review-required',findings:['AI-generated pixels may change lettering, thin lines, colors and design details. Compare with the original before use.']}};
   }};
 }
@@ -63,14 +65,14 @@ export async function boundedResponse(response:Response,limit:number){
   try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>limit)throw new BodyProviderError('invalid_output');chunks.push(value);}}catch(error){await reader.cancel().catch(()=>undefined);throw error;}finally{reader.releaseLock();}
   return Buffer.concat(chunks);
 }
-export async function validateProviderPng(bytes:Uint8Array){
+export async function validateProviderPng(bytes:Uint8Array,background:'transparent'|'opaque'|'auto'='transparent'){
   try{
     const normalized=await normalizeBodyStudioImage(bytes,'image/png');
     if(normalized.size>BODY_STUDIO_MAX_UPLOAD)throw new Error('size');
     const metadata=await sharp(normalized.bytes).metadata();
-    if(!metadata.hasAlpha)throw new Error('alpha');
-    const statistics=await sharp(normalized.bytes).stats(),alpha=statistics.channels[3];
-    if(!alpha||alpha.min===255||alpha.max===0)throw new Error('empty-or-opaque');
+    if(background==='transparent'&&!metadata.hasAlpha)throw new Error('alpha');
+    if(metadata.hasAlpha){const statistics=await sharp(normalized.bytes).stats(),alpha=statistics.channels[3];
+    if(!alpha||alpha.max===0||(background==='transparent'&&alpha.min===255)||(background==='opaque'&&alpha.min!==255))throw new Error('invalid-alpha');}
     return normalized.bytes;
   }catch{throw new BodyProviderError('invalid_output');}
 }

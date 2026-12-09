@@ -22,6 +22,12 @@ describe('shared standalone artwork requests with mocked transport',()=>{
   await expect(runArtworkAi(input,env,fetcher)).rejects.toMatchObject({category:'consent_required'});expect(fetcher).not.toHaveBeenCalled();
   await runArtworkAi({...input,consent:true},env,fetcher);expect(fetcher.mock.calls[0][0]).toContain('/images/edits');expect((fetcher.mock.calls[0][1].body as FormData).get('quality')).toBe('low');
  });
+ it('passes explicit high planning and opaque background through the configured provider',async()=>{
+  const png=await sharp({create:{width:2,height:2,channels:3,background:'white'}}).png().toBuffer(),fetcher=vi.fn().mockImplementation(async()=>Response.json({data:[{b64_json:png.toString('base64')}]}));
+  const input={owner:randomUUID(),requestId:randomUUID(),approval,consent:true,references:[],tier:'premium' as const,background:'opaque' as const,planning:'high' as const};
+  const result=await runArtworkAi(input,env,fetcher);expect(result.provider).toContain('openai/');expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({quality:'high',complexity:'high',background:'opaque',n:1});
+  await runArtworkAi({...input,requestId:randomUUID(),references:[png],operation:'edit'},env,fetcher);const form=fetcher.mock.calls[1][1].body as FormData;expect(form.get('complexity')).toBe('high');expect(form.get('background')).toBe('opaque');
+ });
  it('does not retry failed provider requests and protects duplicate ambiguous submissions',async()=>{
   const fetcher=vi.fn().mockRejectedValue(new Error('private provider message'));
   const input={owner:randomUUID(),requestId:randomUUID(),approval,consent:true,references:[],tier:'standard' as const};

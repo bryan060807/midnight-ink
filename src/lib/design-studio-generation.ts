@@ -9,6 +9,7 @@ export const designGenerationSchema=z.object({
  approval:promptApprovalSchema,consent:z.literal(true),requestId:z.string().uuid(),
  operation:z.enum(['generate','edit','regenerate']).default('generate'),tier:z.enum(['draft','standard','premium']).default('draft'),
  size:z.enum(['1024x1024','1024x1536','1536x1024']).default('1024x1024'),
+ background:z.enum(['transparent','opaque','auto']).optional(),planning:z.enum(['low','medium','high']).optional(),
  referenceIds:z.array(z.string().uuid()).max(4).default([]),sourceRevisionId:z.string().uuid().optional(),
  designId:z.string().uuid().optional(),expectedVersion:z.number().int().positive().optional(),
  name:z.string().trim().min(1).max(120).default('Generated tattoo'),style:z.string().max(120).default(''),category:z.string().max(120).default(''),tags:z.array(z.string().max(50)).max(30).default([]),
@@ -28,10 +29,10 @@ export async function generateDesign(owner:string,input:unknown,signal?:AbortSig
  if(!claimed.rows.length)throw new ApiError(409,'This generation was already submitted. Review the saved result before explicitly creating another request.');
  let saved:Awaited<ReturnType<typeof saveDesignImage>>|undefined;
  try{
-  const result=await runArtworkAi({owner,requestId:p.requestId,approval:p.approval,consent:p.consent,references,operation:p.operation,tier:p.tier,size:p.size,signal});
+  const result=await runArtworkAi({owner,requestId:p.requestId,approval:p.approval,consent:p.consent,references,operation:p.operation,tier:p.tier,size:p.size,background:p.background,planning:p.planning,signal});
   // Preserve a paid result as a separate design if the original changed mid-call.
   let append=Boolean(p.designId);if(p.designId){const latest=await getDesign(owner,p.designId);append=latest.version===p.expectedVersion;}
-  const file=new File([new Uint8Array(result.bytes)],'generated.png',{type:'image/png'}),metadata=designMetadataSchema.parse({name:p.name,style:p.style,category:p.category,tags:p.tags}),provenance={provider:result.provider,operation:p.operation,sourceDesignId:p.designId,sourceRevisionId:p.sourceRevisionId,referenceIds:ids,requestId:p.requestId,approval:p.approval};
+  const file=new File([new Uint8Array(result.bytes)],'generated.png',{type:'image/png'}),metadata=designMetadataSchema.parse({name:p.name,style:p.style,category:p.category,tags:p.tags}),provenance={provider:result.provider,operation:p.operation,sourceDesignId:p.designId,sourceRevisionId:p.sourceRevisionId,referenceIds:ids,requestId:p.requestId,approval:p.approval,background:p.background??'transparent',planning:p.planning??(p.tier==='draft'?'low':'medium')};
   try{saved=await saveDesignImage(owner,file,metadata,{designId:append?p.designId:undefined,expectedVersion:append?p.expectedVersion:undefined,kind:'generated',provenance});}
   catch(error){if(!(error instanceof ApiError)||error.status!==409||!append)throw error;append=false;saved=await saveDesignImage(owner,file,metadata,{kind:'generated',provenance});}
   await getDatabase().query('UPDATE "DesignAiRequest" SET status=\'completed\',"designId"=$1,"revisionId"=$2 WHERE id=$3 AND "profileId"=$4',[saved.id,saved.currentRevisionId,p.requestId,owner]);
