@@ -62,14 +62,17 @@ function poolConfiguration(connectionUrl: string, schema: string): PoolConfig {
     const maximum = process.env.PG_POOL_MAX === undefined ? 5 : Number(process.env.PG_POOL_MAX);
     if (!Number.isInteger(maximum) || maximum < 1 || maximum > 20) throw new Error();
     const caFile = process.env.PGSSLROOTCERT || process.env.DATABASE_SSL_CA_FILE || url.searchParams.get('sslrootcert');
-    const port = url.port ? Number(url.port) : 5432;
+    const transactionPool = process.env.VERCEL === '1' &&
+      url.hostname === 'aws-2-us-east-1.pooler.supabase.com' &&
+      decodeURIComponent(url.username) === 'midnight_ink_runtime.wwymdttlyyfgtbjgadrs';
+    const port = transactionPool ? 6543 : (url.port ? Number(url.port) : 5432);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
     return {
       host: url.hostname.replace(/^\[|\]$/g, ''), port,
       database: decodeURIComponent(url.pathname.slice(1)),
       user: decodeURIComponent(url.username), password: decodeURIComponent(url.password),
       ssl: mode === 'disable' ? false : { rejectUnauthorized: true, ...(caFile ? { ca: readFileSync(caFile, 'utf8') } : {}) },
-      max: maximum, connectionTimeoutMillis: 5000, idleTimeoutMillis: 180000,
+      max: transactionPool ? 1 : maximum, connectionTimeoutMillis: 5000, idleTimeoutMillis: transactionPool ? 5000 : 180000,
       query_timeout: 15000, statement_timeout: 15000, idle_in_transaction_session_timeout: 15000,
       application_name: 'midnight-ink', options: `-c search_path=${schema}`,
       // Keep the application's ISO strings and millisecond authentication numbers stable.
