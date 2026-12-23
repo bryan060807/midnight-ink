@@ -1,6 +1,12 @@
 import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  outputFileTracingIncludes: {
+    "/*": [
+      "./certs/supabase-ca.crt",
+      "./migrations/postgresql/*.sql"
+    ]
+  },
   devIndicators: false,
   logging: { incomingRequests: false },
   serverExternalPackages: ["sharp"],
