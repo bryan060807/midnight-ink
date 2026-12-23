@@ -24,3 +24,4 @@ export default defineConfig({
     use: { viewport: { width: viewport.width, height: viewport.height },
       isMobile: viewport.name !== 'desktop', hasTouch: viewport.name !== 'desktop' } })),
 });
+

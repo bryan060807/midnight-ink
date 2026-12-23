@@ -3,20 +3,26 @@ import { ApiError } from './errors';
 export type AiOperation='generate'|'edit'|'regenerate'|'isolate';
 export type AiTier='draft'|'standard'|'premium';
 export type AiSelection={operation:AiOperation;tier:AiTier;sourceAssetId?:string;referenceIds:string[]};
-export type AiRoute={provider:'openai'|'fal'|'removebg'|'local';model:string;quality:'low'|'medium'|'high'};
+export type AiRoute={provider:'openai'|'fal'|'removebg'|'local'|'cloudflare';model:string;quality:'low'|'medium'|'high'};
 export type AiQuote=AiRoute&{tier:AiTier;operation:AiOperation;estimatedMaxCostUsd:number;quoteId:string;currency:'USD';priceValidUntil:string;reconciliation:'operator-evidence-required'};
+export const CLOUDFLARE_IMAGE_MODEL='@cf/black-forest-labs/flux-2-klein-4b';
 type Env=Record<string,string|undefined>;
 export function listBodyTiers(){return [{id:'draft' as const,label:'Draft'},{id:'standard' as const,label:'Standard'},{id:'premium' as const,label:'Premium'}];}
-export function defaultBodyTier(env:Env=process.env):AiTier {const tier=env.AI_DEFAULT_TIER??'draft';return tier==='premium'?'premium':tier==='standard'?'standard':'draft';}
+export function defaultBodyTier(env:Env=process.env):AiTier {if(env.BODY_STUDIO_IMAGE_PROVIDER==='cloudflare')return 'standard';const tier=env.AI_DEFAULT_TIER??'draft';return tier==='premium'?'premium':tier==='standard'?'standard':'draft';}
 /** Explicit provider selection only. Never fall back or escalate on failure. */
 export function bodyOperationRoute(input:AiSelection,env:Env=process.env):AiRoute {
- const provider=input.operation==='isolate'?env.BODY_STUDIO_SEGMENTATION_PROVIDER:input.tier==='premium'?(env.BODY_STUDIO_PREMIUM_PROVIDER??env.BODY_STUDIO_IMAGE_PROVIDER):env.BODY_STUDIO_IMAGE_PROVIDER;
+ const provider=input.operation==='isolate'?env.BODY_STUDIO_SEGMENTATION_PROVIDER:env.BODY_STUDIO_IMAGE_PROVIDER==='cloudflare'?'cloudflare':input.tier==='premium'?(env.BODY_STUDIO_PREMIUM_PROVIDER??env.BODY_STUDIO_IMAGE_PROVIDER):env.BODY_STUDIO_IMAGE_PROVIDER;
  const quality=input.tier==='premium'?'high':input.tier==='standard'?'medium':'low';
  if(input.operation==='isolate'){
    if(provider==='local')return {provider,model:'u2netp',quality:'low'};
    if(provider==='fal')return {provider,model:'fal-ai/birefnet/v2',quality:'low'};
    if(provider==='removebg')return {provider,model:'remove.bg/graphic-alpha',quality:'low'};
    throw new ApiError(503,'Configure a supported segmentation provider; local isolation remains free.');
+ }
+ if(provider==='cloudflare'){
+   if(input.tier!=='standard')throw new ApiError(400,'FLUX.2 Klein uses one fixed quality. Select Standard.');
+   if((env.BODY_STUDIO_IMAGE_MODEL??CLOUDFLARE_IMAGE_MODEL)!==CLOUDFLARE_IMAGE_MODEL)throw new ApiError(503,'The configured Cloudflare image model is not verified by this adapter.');
+   return {provider,model:CLOUDFLARE_IMAGE_MODEL,quality:'medium'};
  }
  if(provider==='fal'){
    if(input.operation!=='generate'||input.referenceIds.length||input.sourceAssetId)throw new ApiError(400,'The FLUX schnell adapter generates concepts without references. Choose an explicitly configured editing provider; no automatic escalation occurs.');

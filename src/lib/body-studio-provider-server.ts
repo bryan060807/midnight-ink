@@ -9,16 +9,83 @@ import { promptApprovalSchema, type PromptApproval } from './body-studio-optimiz
 import { sniffImageType } from './uploads';
 import { segmentLocalArtwork } from './body-studio-local-segmentation';
 import { createFalDraftProvider, segmentFalArtwork } from './body-studio-fal';
-import { bodyOperationRoute, defaultBodyTier, type AiRoute } from './body-studio-ai-routing';
+import { bodyOperationRoute, defaultBodyTier, CLOUDFLARE_IMAGE_MODEL, type AiRoute } from './body-studio-ai-routing';
 
 const MAX_RESPONSE = 15 * 1024 * 1024;
 const models = ['gpt-image-2.6-flare','gpt-image-2.6-sunburst'] as const;
 const capabilities = {optimization:false,generation:true,editing:true,references:true,transparency:true,masks:false,evaluation:false};
 type Environment = Record<string,string|undefined>;
 
+/** Cloudflare's hosted Klein adapter uses a fixed model and binary multipart
+ * references. Resize only temporary outbound copies; saved artwork is untouched. */
+function createCloudflareProvider(account:string,credential:string,fetcher:typeof fetch):BodyStudioProvider {
+  return {
+    id:`cloudflare/${CLOUDFLARE_IMAGE_MODEL}`,
+    capabilities:{optimization:false,generation:true,editing:true,references:true,transparency:false,masks:false,evaluation:false},
+    async generate(input:GenerationInput):Promise<GenerationResult>{
+      if(input.background==='transparent'||input.planning||input.references.length>4||input.references.some(bytes=>!bytes.length||bytes.length>BODY_STUDIO_MAX_UPLOAD))throw new BodyProviderError('unsupported');
+      if((input.operation==='edit'||input.operation==='regenerate')&&!input.references.length)throw new BodyProviderError('unsupported');
+      if(input.signal?.aborted)throw new BodyProviderError('cancelled');
+      const size=input.size??'1024x1024';
+      if(!['1024x1024','1024x1536','1536x1024'].includes(size))throw new BodyProviderError('unsupported');
+      const [width,height]=size.split('x').map(Number);
+      const form=new FormData();
+      form.set('prompt',input.approval.optimized);
+      form.set('width',String(width));
+      form.set('height',String(height));
+      for(const [i,bytes] of input.references.entries()){
+        let resized:Buffer;
+        try{
+          const mime=sniffImageType(bytes);
+          if(!mime)throw new Error('Unsupported reference');
+          const normalized=await normalizeBodyStudioImage(bytes,mime);
+          if(normalized.width*normalized.height>10_000_000)throw new Error('Reference too large');
+          resized=await sharp(normalized.bytes,{limitInputPixels:10_000_000}).resize(496,496,{fit:'inside',withoutEnlargement:true}).flatten({background:'#ffffff'}).png().toBuffer();
+        }catch{throw new BodyProviderError('unsupported');}
+        form.set(`input_image_${i}`,new Blob([new Uint8Array(resized)],{type:'image/png'}),`reference-${i}.png`);
+      }
+      if(input.signal?.aborted)throw new BodyProviderError('cancelled');
+      const response=await fetcher(`https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${CLOUDFLARE_IMAGE_MODEL}`,{
+        method:'POST',headers:{Authorization:`Bearer ${credential}`},body:form,signal:input.signal,redirect:'error'
+      });
+      if(response.status===429){
+        let dailyQuota=false;
+        try{
+          const failure=z.object({errors:z.array(z.object({code:z.union([z.number(),z.string()])}))}).safeParse(JSON.parse(new TextDecoder().decode(await boundedResponse(response,64*1024))));
+          dailyQuota=failure.success&&failure.data.errors.some(error=>String(error.code)==='3036');
+        }catch{/* Preserve the safe generic rate-limit error. */}
+        throw new BodyProviderError('rate_limited',dailyQuota?'provider_daily_quota':'provider_limit');
+      }
+      await requireSuccess(response);
+      let parsed:unknown;
+      try{parsed=JSON.parse(new TextDecoder().decode(await boundedResponse(response,MAX_RESPONSE)));}
+      catch(error){if(error instanceof BodyProviderError)throw error;throw new BodyProviderError('invalid_output');}
+      const result=z.object({success:z.literal(true).optional(),result:z.object({image:z.string().min(1).max(14*1024*1024)})}).safeParse(parsed);
+      if(!result.success)throw new BodyProviderError('invalid_output');
+      const encoded=result.data.result.image;
+      if(!/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)||encoded.length%4!==0)throw new BodyProviderError('invalid_output');
+      let output:Buffer;
+      try{
+        const bytes=Buffer.from(encoded,'base64'),mime=sniffImageType(bytes);
+        if(!mime)throw new Error('Unsupported output');
+        const normalized=await normalizeBodyStudioImage(bytes,mime);
+        if(normalized.width!==width||normalized.height!==height)throw new Error('Unexpected dimensions');
+        output=await sharp(normalized.bytes,{limitInputPixels:10_000_000}).flatten({background:'#ffffff'}).png().toBuffer();
+        if(!output.length||output.length>BODY_STUDIO_MAX_UPLOAD)throw new Error('Output too large');
+      }catch{throw new BodyProviderError('invalid_output');}
+      return {bytes:output,mimeType:'image/png',provenance:'provider',evaluation:{status:'artist-review-required',findings:['FLUX reference edits can change unrequested colors, lines and details. Compare the result with the source. Use local background isolation for transparency.']}};
+    }
+  };
+}
+
 /** Deliberately fixed HTTPS destinations: a configured URL cannot exfiltrate private assets or keys. */
 export function configuredBodyProvider(env:Environment=process.env,fetcher:typeof fetch=fetch,route?:AiRoute):BodyStudioProvider {
   const providerId=route?.provider??env.BODY_STUDIO_IMAGE_PROVIDER;
+  if(providerId==='cloudflare'){
+    const account=env.CLOUDFLARE_ACCOUNT_ID?.trim(),credential=env.CLOUDFLARE_WORKERS_AI_TOKEN?.trim();
+    const model=route?.model??env.BODY_STUDIO_IMAGE_MODEL??CLOUDFLARE_IMAGE_MODEL;
+    return account&&/^[a-f0-9]{32}$/i.test(account)&&credential&&model===CLOUDFLARE_IMAGE_MODEL?createCloudflareProvider(account,credential,fetcher):unavailableProvider;
+  }
   if(providerId==='fal')return env.FAL_KEY?createFalDraftProvider(env.FAL_KEY,fetcher):unavailableProvider;
   if(providerId!=='openai'||!env.OPENAI_API_KEY)return unavailableProvider;
   const model=route?.model??env.BODY_STUDIO_IMAGE_MODEL??'gpt-image-2.6-flare';
@@ -56,7 +123,7 @@ export function configuredBodyProvider(env:Environment=process.env,fetcher:typeo
 async function requireSuccess(response:Response){
   if(response.ok)return;
   await response.body?.cancel();
-  throw new BodyProviderError(response.status===429?'rate_limited':response.status===401||response.status===403?'unavailable':'provider_failure');
+  throw new BodyProviderError(response.status===429?'rate_limited':response.status===401||response.status===403?'unavailable':'provider_failure',response.status===429?'provider_limit':undefined);
 }
 export async function boundedResponse(response:Response,limit:number){
   if(Number(response.headers.get('content-length'))>limit){await response.body?.cancel();throw new BodyProviderError('invalid_output');}
@@ -111,8 +178,9 @@ const windows=new Map<string,{start:number;count:number;active:boolean}>();
 export function claimProviderRequest(owner:string,now=Date.now()){
   for(const [key,value] of windows)if(now-value.start>=3_600_000&&!value.active)windows.delete(key);
   let value=windows.get(owner);
-  if(!value){if(windows.size>=2000)throw new BodyProviderError('rate_limited');value={start:now,count:0,active:false};windows.set(owner,value);}
-  if(value.active||value.count>=6)throw new BodyProviderError('rate_limited');
+  if(!value){if(windows.size>=2000)throw new BodyProviderError('rate_limited','server_capacity');value={start:now,count:0,active:false};windows.set(owner,value);}
+  if(value.active)throw new BodyProviderError('rate_limited','active_request');
+  if(value.count>=6)throw new BodyProviderError('rate_limited','hourly_limit');
   value.count++;value.active=true;
   return ()=>{value.active=false;};
 }
@@ -133,7 +201,7 @@ export function generationFingerprint(project:BodyProject,approval:PromptApprova
 }
 export function issueGenerationGrant(owner:string,project:BodyProject,selection:GenerationSelection,approval:PromptApproval,images:Uint8Array[],now=Date.now()){
   for(const [id,value] of grants)if(value.expires<=now)grants.delete(id);
-  if(grants.size>=2000)throw new BodyProviderError('rate_limited');
+  if(grants.size>=2000)throw new BodyProviderError('rate_limited','server_capacity');
   if(project.version!==selection.expectedVersion)throw new ApiError(409,'Save and review the current project before approving generation.');
   const token=randomUUID();
   grants.set(token,{owner,project:project.id,selection,approval:promptApprovalSchema.parse(approval),fingerprint:generationFingerprint(project,approval,selection,images),expires:now+15*60_000});

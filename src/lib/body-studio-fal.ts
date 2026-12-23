@@ -4,7 +4,7 @@ import { BodyProviderError, type BodyStudioProvider } from './body-studio-provid
 import { sniffImageType } from './uploads';
 const MAX_JSON=15*1024*1024;
 async function bounded(response:Response,limit:number){
- if(!response.ok){await response.body?.cancel();throw new BodyProviderError(response.status===429?'rate_limited':response.status===401||response.status===403?'unavailable':'provider_failure');}
+ if(!response.ok){await response.body?.cancel();throw new BodyProviderError(response.status===429?'rate_limited':response.status===401||response.status===403?'unavailable':'provider_failure',response.status===429?'provider_limit':undefined);}
  if(Number(response.headers.get('content-length'))>limit||!response.body)throw new BodyProviderError('invalid_output');
  const reader=response.body.getReader(),chunks:Uint8Array[]=[];let size=0;
  try{while(true){const part=await reader.read();if(part.done)break;size+=part.value.length;if(size>limit)throw new BodyProviderError('invalid_output');chunks.push(part.value);}}catch(error){await reader.cancel().catch(()=>undefined);throw error;}finally{reader.releaseLock();}

@@ -26,7 +26,7 @@ export async function runArtworkAi(input:ArtworkAiInput,env:Record<string,string
   for(const [key,expires] of requests)if(expires<=now)requests.delete(key);
   const key=`${input.owner}:${input.requestId}`;
   if(requests.has(key))throw new ApiError(409,'This generation request was already submitted. Review its outcome before explicitly generating again.');
-  if(requests.size>=5000)throw new BodyProviderError('rate_limited');
+  if(requests.size>=5000)throw new BodyProviderError('rate_limited','server_capacity');
   const release=claimProviderRequest(input.owner);
   requests.set(key,now+24*60*60_000);
   console.info(JSON.stringify({event:'artwork_ai_request',operation:input.operation??'generate',quality:input.tier,references:input.references.length,status:'submitted'}));
@@ -35,7 +35,7 @@ export async function runArtworkAi(input:ArtworkAiInput,env:Record<string,string
     console.info(JSON.stringify({event:'artwork_ai_request',status:'completed'}));
     return {...result,provider:provider.id};
   }catch(error){
-    console.info(JSON.stringify({event:'artwork_ai_request',status:'failed',category:error instanceof BodyProviderError?error.category:'processing_failure'}));
+    console.info(JSON.stringify({event:'artwork_ai_request',status:'failed',category:error instanceof BodyProviderError?error.category:'processing_failure',rateLimitReason:error instanceof BodyProviderError?error.rateLimitReason:undefined}));
     throw error;
   }finally{release();}
 }
