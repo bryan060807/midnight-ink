@@ -19,6 +19,7 @@ describe("Supabase authentication bridge", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubEnv("APP_ORIGIN", origin);
+    vi.stubEnv("SUPABASE_AUTH_ENABLED", "true");
     vi.stubEnv("SESSION_SECRET", "test-only-session-secret-not-for-production-123456789");
     vi.stubEnv("AIBRY_ID_CLIENT_ID", "midnight-ink-public-web");
     vi.stubEnv("AIBRY_ID_ISSUER", "https://id.aibrylabs.com");
@@ -28,6 +29,26 @@ describe("Supabase authentication bridge", () => {
     mocks.query.mockResolvedValue({ rows: [{ profileId: "existing-profile" }] });
     mocks.getUser.mockResolvedValue({ data: { user: { identities: [{ provider: "custom:aibry-id", identity_data: { sub: "original-subject" } }] } }, error: null });
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ access_token: "test-token" }) }));
+  });
+  it("disables both routes when the feature flag is off", async () => {
+    vi.stubEnv("SUPABASE_AUTH_ENABLED", "false");
+    expect((await beginSupabaseLogin(new Request(origin + "/auth/supabase/login"))).status).toBe(404);
+    expect((await finishSupabaseLogin(callback())).status).toBe(404);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.consume).not.toHaveBeenCalled();
+  });
+  it("rejects untrusted hosts without creating a session", async () => {
+    const request = new Request("https://untrusted.example/auth/supabase/login", { headers: { host: "untrusted.example" } });
+    expect((await beginSupabaseLogin(request)).status).toBe(400);
+    expect((await finishSupabaseLogin(request)).status).toBe(400);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.consume).not.toHaveBeenCalled();
+  });
+  it("rejects accounts with additional linked providers", async () => {
+    mocks.getUser.mockResolvedValue({ data: { user: { identities: [{ provider: "custom:aibry-id", identity_data: { sub: "original-subject" } }, { provider: "email" }] } }, error: null });
+    await finishSupabaseLogin(callback());
+    expect(mocks.query).not.toHaveBeenCalled();
+    expect(mocks.session).not.toHaveBeenCalled();
   });
   it("generates a browser-bound PKCE challenge", async () => {
     const response = await beginSupabaseLogin(new Request(origin + "/auth/supabase/login"));

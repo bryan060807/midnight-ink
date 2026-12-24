@@ -29,8 +29,9 @@ function failure(config: AuthConfig) {
   return response;
 }
 export async function beginSupabaseLogin(request: Request) {
+  if (process.env.SUPABASE_AUTH_ENABLED !== "true") return new NextResponse("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
   const config = getRequiredAuthConfig();
-  assertTrustedHost(request, config);
+  try { assertTrustedHost(request, config); } catch { return new NextResponse("Invalid host", { status: 400, headers: { "Cache-Control": "no-store" } }); }
   try {
     const { url } = settings();
     const browser = opaque();
@@ -56,8 +57,9 @@ export async function beginSupabaseLogin(request: Request) {
   }
 }
 export async function finishSupabaseLogin(request: Request) {
+  if (process.env.SUPABASE_AUTH_ENABLED !== "true") return new NextResponse("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
   const config = getRequiredAuthConfig();
-  assertTrustedHost(request, config);
+  try { assertTrustedHost(request, config); } catch { return new NextResponse("Invalid host", { status: 400, headers: { "Cache-Control": "no-store" } }); }
   try {
     const { url, key } = settings();
     const query = new URL(request.url).searchParams;
