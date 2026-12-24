@@ -80,8 +80,8 @@ export async function finishSupabaseLogin(request: Request) {
     const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
     const { data, error } = await client.auth.getUser(tokens.access_token);
     if (error || !data.user) return failure(config);
-    const identities = (data.user.identities ?? []).filter(i => i.provider === provider);
-    if (identities.length !== 1) return failure(config);
+    const identities = data.user.identities ?? [];
+    if (identities.length !== 1 || identities[0].provider !== provider) return failure(config);
     const subject = identities[0].identity_data?.sub;
     if (typeof subject !== "string" || !subject || subject.length > 255 || subject.trim() !== subject) return failure(config);
     // Only existing workspaces are eligible during the initial rollout.

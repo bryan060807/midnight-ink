@@ -92,7 +92,7 @@ export default function LoginScreen({
           {loginAvailable ? (
             <a
               className="btn btn-primary auth-login-button"
-              href={`/auth/aibry-id/login?returnTo=${encodeURIComponent(returnTo)}`}
+              href={`${process.env.SUPABASE_AUTH_ENABLED === "true" ? "/auth/supabase/login" : "/auth/aibry-id/login"}?returnTo=${encodeURIComponent(returnTo)}`}
             >
               Continue with AIBRY ID <ArrowRight size={16} />
             </a>
