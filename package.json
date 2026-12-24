@@ -22,6 +22,7 @@
   "dependencies": {
     "@next/env": "16.4.5",
     "@tailwindcss/postcss": "latest",
+    "@vercel/analytics": "^2.0.1",
     "jose": "6.2.15",
     "lucide-react": "latest",
     "next": "latest",
