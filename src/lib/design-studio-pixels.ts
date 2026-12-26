@@ -73,7 +73,115 @@ export function contourStencilPixels(source: Uint8ClampedArray, width: number, h
   }
   return result;
 }
-export type StencilMode = 'threshold' | 'edges' | 'contour';
+/** Suppress high-frequency texture before finding structural contours. */
+function structureGray(source: Uint8ClampedArray, width: number, height: number, radius: number) {
+  const gray = new Float32Array(width * height);
+  const temp = new Float32Array(gray.length);
+  for (let p = 0; p < gray.length; p++) {
+    const i = p * 4;
+    gray[p] = (source[i] * .299 + source[i+1] * .587 + source[i+2] * .114) * source[i+3] / 255 + 255 - source[i+3];
+  }
+  if (radius > 0) {
+    const diameter = radius * 2 + 1;
+    // Two separable sliding box passes approximate a Gaussian, in linear time.
+    for (let pass = 0; pass < 2; pass++) {
+      for (let y = 0; y < height; y++) {
+        const row = y * width;
+        let sum = 0;
+        for (let k = -radius; k <= radius; k++) sum += gray[row + Math.max(0, Math.min(width-1,k))];
+        for (let x = 0; x < width; x++) {
+          temp[row+x] = sum / diameter;
+          sum += gray[row+Math.min(width-1,x+radius+1)] - gray[row+Math.max(0,x-radius)];
+        }
+      }
+      for (let x = 0; x < width; x++) {
+        let sum = 0;
+        for (let k = -radius; k <= radius; k++) sum += temp[Math.max(0,Math.min(height-1,k))*width+x];
+        for (let y = 0; y < height; y++) {
+          gray[y*width+x] = sum / diameter;
+          sum += temp[Math.min(height-1,y+radius+1)*width+x] - temp[Math.max(0,y-radius)*width+x];
+        }
+      }
+    }
+  }
+  const result = new Uint8ClampedArray(source.length);
+  for (let p = 0; p < gray.length; p++) {
+    const i = p * 4;
+    result[i] = result[i+1] = result[i+2] = gray[p];
+    result[i+3] = 255;
+  }
+  return result;
+}
+
+/** Merge only close, parallel boundaries surrounding a genuinely dark narrow stroke.
+ * A single boundary, broad fill, bright gap or crossing is not a merge candidate.
+ */
+function mergeNarrowContours(edges: Uint8ClampedArray, source: Uint8ClampedArray, width: number, height: number, maxGap: number) {
+  const marks = new Uint8Array(width * height);
+  const ink = (p: number) => edges[p*4] === 0;
+  const light = (p: number) => {
+    const i = p*4, alpha = source[i+3]/255;
+    return (source[i]*.299 + source[i+1]*.587 + source[i+2]*.114)*alpha + 255*(1-alpha);
+  };
+  for (const horizontal of [true, false]) {
+    const length = horizontal ? width : height;
+    const lines = horizontal ? height : width;
+    const step = horizontal ? 1 : width;
+    const lineStep = horizontal ? width : 1;
+    for (let line = 0; line < lines; line++) {
+      for (let pos = 2; pos < length-2; pos++) {
+        const a = line*lineStep + pos*step;
+        if (!ink(a) || marks[a]) continue;
+        let gap = 1;
+        while (gap <= maxGap && pos+gap < length-2 && !ink(a+gap*step)) gap++;
+        if (gap < 2 || gap > maxGap || pos+gap >= length-2) continue;
+        const b = a+gap*step;
+        if (!ink(b) || marks[b]) continue;
+        // Require evidence of two parallel neighboring contours, not just an accidental pair.
+        const before = line > 0 && ink(a-lineStep) && ink(b-lineStep);
+        const after = line+1 < lines && ink(a+lineStep) && ink(b+lineStep);
+        if (!before && !after) continue;
+        const mid = a+Math.floor(gap/2)*step;
+        const surround = Math.min(light(a-2*step), light(b+2*step));
+        const darkestRequired = surround-24;
+        if (light(mid) > darkestRequired ||
+            light(a+Math.max(1,Math.floor(gap/4))*step) > darkestRequired ||
+            light(b-Math.max(1,Math.floor(gap/4))*step) > darkestRequired) continue;
+        if (marks[mid]) continue;
+        marks[a] = marks[b] = 1;
+        marks[mid] = 2;
+      }
+    }
+  }
+  for (let p = 0; p < marks.length; p++) if (marks[p]) {
+    const i = p*4;
+    edges[i] = edges[i+1] = edges[i+2] = marks[p]===2 ? 0 : 255;
+  }
+}
+
+/** Opt-in clean structure conversion, with texture suppression before edge detection. */
+export function cleanStructurePixels(source: Uint8ClampedArray, width: number, height: number, threshold: number, transparent = false, thickness = 0, minComponent = 4, suppression = 2, mergeStrokes = true) {
+  const n = width*height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width<1 || height<1 || n>20_000_000 || source.length!==n*4 || ![threshold,thickness,minComponent,suppression].every(Number.isFinite)) throw new Error('Invalid structure settings.');
+  const scale = Math.max(1,Math.min(4,Math.min(width,height)/1024));
+  const radius = Math.round(Math.max(0,Math.min(4,suppression))*scale);
+  const smooth = structureGray(source,width,height,radius);
+  const contours = contourStencilPixels(smooth,width,height,threshold,false,0,minComponent);
+  if (mergeStrokes) mergeNarrowContours(contours,source,width,height,Math.min(24,Math.max(4,Math.round(6*scale)+radius)));
+  const result = new Uint8ClampedArray(source.length);
+  const weight = Math.max(0,Math.min(3,Math.round(thickness)));
+  for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+    let black=false;
+    for (let j=-weight; j<=weight&&!black; j++) for (let i=-weight; i<=weight; i++) {
+      if (y+j>=0 && y+j<height && x+i>=0 && x+i<width && contours[((y+j)*width+x+i)*4]===0) { black=true; break; }
+    }
+    const p=(y*width+x)*4;
+    result[p]=result[p+1]=result[p+2]=black?0:255;
+    result[p+3]=transparent&&!black?0:255;
+  }
+  return result;
+}
+export type StencilMode = 'threshold' | 'edges' | 'contour' | 'structure';
 export type StencilSettings = {
   mode: StencilMode;
   threshold: number;
@@ -81,10 +189,15 @@ export type StencilSettings = {
   thickness: number;
   denoise: boolean;
   minComponent: number;
+  suppression?: number;
+  mergeStrokes?: boolean;
 };
 
 /** Shared conversion for Design Studio preview, saved revisions and exports. */
 export function renderStencilPixels(source: Uint8ClampedArray, width: number, height: number, settings: StencilSettings) {
+  if (settings.mode === 'structure') {
+    return cleanStructurePixels(source, width, height, settings.threshold, settings.transparent, settings.thickness, settings.minComponent, settings.suppression, settings.mergeStrokes);
+  }
   if (settings.mode === 'contour') {
     return contourStencilPixels(source, width, height, settings.threshold, settings.transparent, settings.thickness, settings.minComponent);
   }

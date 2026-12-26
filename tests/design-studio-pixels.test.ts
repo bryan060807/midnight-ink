@@ -1,5 +1,5 @@
 import { describe,expect,it,vi } from 'vitest';
-import { adjustPixels,fillWhiteBackground,physicalPixels,stencilPixels,contourStencilPixels,renderStencilPixels } from '../src/lib/design-studio-pixels';
+import { adjustPixels,fillWhiteBackground,physicalPixels,stencilPixels,contourStencilPixels,cleanStructurePixels,renderStencilPixels } from '../src/lib/design-studio-pixels';
 describe('opt-in contour engine',()=>{
  const image=(w:number,h:number,shade:(x:number,y:number)=>number,alpha=255)=>{const a=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++){const p=(y*w+x)*4;a[p]=a[p+1]=a[p+2]=shade(x,y);a[p+3]=alpha;}return a;};
  const count=(a:Uint8ClampedArray)=>a.filter((v,i)=>i%4===0&&v===0).length;
@@ -54,6 +54,47 @@ describe('opt-in contour engine',()=>{
   expect(result).toEqual(contourStencilPixels(a,16,16,200,true,1,1));
   expect(renderStencilPixels(a,16,16,{...settings,minComponent:256})).toEqual(contourStencilPixels(a,16,16,200,true,1,256));
   expect(count(renderStencilPixels(a,16,16,{...settings,minComponent:256}))).toBe(0);
+ });
+ it('suppresses fine hatch texture while retaining the main boundary',()=>{
+  const a=image(48,16,x=>x<24?(x%5===1?70:170):255);
+  const raw=cleanStructurePixels(a,48,16,100,false,0,1,0,false);
+  const clean=cleanStructurePixels(a,48,16,100,false,0,1,2,false);
+  expect(count(raw)).toBeGreaterThan(count(clean));
+  expect(count(clean)).toBe(16);
+  for(let y=0;y<16;y++)expect(clean[(y*48+23)*4]).toBe(0);
+ });
+ it('merges a narrow dark stroke into one centerline only when enabled',()=>{
+  const a=image(32,12,x=>x>=14&&x<=18?0:255);
+  const paired=cleanStructurePixels(a,32,12,100,false,0,1,2,false);
+  const clean=cleanStructurePixels(a,32,12,100,false,0,1,2,true);
+  expect(count(paired)).toBe(24);
+  expect(count(clean)).toBe(12);
+  for(let y=0;y<12;y++)expect(clean[(y*32+16)*4]).toBe(0);
+ });
+ it('keeps the two boundaries of broad fills and bright gaps',()=>{
+  for(const a of [image(48,16,x=>x>=10&&x<=27?0:255),image(48,16,x=>x>=19&&x<=23?255:0)]){
+   const paired=cleanStructurePixels(a,48,16,100,false,0,1,2,false);
+   expect(cleanStructurePixels(a,48,16,100,false,0,1,2,true)).toEqual(paired);
+   expect(count(paired)).toBe(32);
+  }
+ });
+ it('preserves source pixels, alpha and thickness for clean structure',()=>{
+  const a=image(32,12,x=>x<16?0:255),before=a.slice();
+  const thin=cleanStructurePixels(a,32,12,100,true,0,1,2);
+  const thick=cleanStructurePixels(a,32,12,100,true,1,1,2);
+  expect(a).toEqual(before);
+  expect(count(thin)).toBe(12);
+  expect(count(thick)).toBeGreaterThan(count(thin));
+  expect([...thin.slice(0,4)]).toEqual([255,255,255,0]);
+  expect([...thin.slice(15*4,16*4)]).toEqual([0,0,0,255]);
+  expect(count(cleanStructurePixels(image(32,12,()=>0,0),32,12,100))).toBe(0);
+  expect(count(cleanStructurePixels(image(32,12,()=>110),32,12,100))).toBe(0);
+ });
+ it('routes the clean structure settings through the shared renderer',()=>{
+  const a=image(32,12,x=>x>=14&&x<=18?0:255);
+  const settings={mode:'structure' as const,threshold:100,transparent:true,thickness:1,denoise:false,minComponent:1,suppression:2,mergeStrokes:false};
+  expect(renderStencilPixels(a,32,12,settings)).toEqual(cleanStructurePixels(a,32,12,100,true,1,1,2,false));
+  expect(()=>cleanStructurePixels(a,32,12,100,false,0,1,NaN)).toThrow();
  });
  it('rejects invalid dimensions and settings',()=>{expect(()=>contourStencilPixels(new Uint8ClampedArray(4),2,2,128)).toThrow();expect(()=>contourStencilPixels(new Uint8ClampedArray(4),1,1,NaN)).toThrow();});
 });
