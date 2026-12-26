@@ -1,5 +1,62 @@
 import { describe,expect,it,vi } from 'vitest';
-import { adjustPixels,fillWhiteBackground,physicalPixels,stencilPixels } from '../src/lib/design-studio-pixels';
+import { adjustPixels,fillWhiteBackground,physicalPixels,stencilPixels,contourStencilPixels,renderStencilPixels } from '../src/lib/design-studio-pixels';
+describe('opt-in contour engine',()=>{
+ const image=(w:number,h:number,shade:(x:number,y:number)=>number,alpha=255)=>{const a=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++){const p=(y*w+x)*4;a[p]=a[p+1]=a[p+2]=shade(x,y);a[p+3]=alpha;}return a;};
+ const count=(a:Uint8ClampedArray)=>a.filter((v,i)=>i%4===0&&v===0).length;
+ it('produces a single thin contour for a vertical step',()=>{
+  const a=image(16,16,x=>x<8?0:255);
+  const b=contourStencilPixels(a,16,16,128);
+  expect(count(b)).toBe(16);
+  expect(count(b)).toBeLessThan(count(stencilPixels(a,16,16,128,true)));
+ });
+ it('produces a single thin contour for a horizontal step',()=>{expect(count(contourStencilPixels(image(16,16,(_x,y)=>y<8?0:255),16,16,128))).toBe(16);});
+ it('does not invent edges on uniform or fully transparent images',()=>{
+  expect(count(contourStencilPixels(image(16,16,()=>0),16,16,128))).toBe(0);
+  expect(count(contourStencilPixels(image(16,16,x=>x<8?0:255,0),16,16,128))).toBe(0);
+ });
+ it('removes components below the selected size',()=>{
+  const a=image(16,16,(x,y)=>x===8&&y===8?0:255);
+  expect(count(contourStencilPixels(a,16,16,128,false,0,1))).toBeGreaterThan(0);
+  expect(count(contourStencilPixels(a,16,16,128,false,0,20))).toBe(0);
+ });
+ it('retains connected weaker edges next to strong edges',()=>{
+  const a=image(16,16,(x,y)=>x<8?(y<8?0:225):255);
+  const b=contourStencilPixels(a,16,16,200,false,0,1);
+  for(let y=8;y<16;y++){expect(b[(y*16+7)*4]).toBe(0);expect(b[(y*16+8)*4]).toBe(255);}
+ });
+ it('rejects weak contours without a strong seed',()=>{
+  const a=image(16,16,x=>x<8?225:255);
+  expect(count(contourStencilPixels(a,16,16,200,false,0,1))).toBe(0);
+ });
+ it('does not extend a strong edge into below-threshold gradients',()=>{
+  const a=image(16,16,(x,y)=>x<8?(y<8?0:240):255);
+  const b=contourStencilPixels(a,16,16,200,false,0,1);
+  for(let y=9;y<16;y++)expect(b[(y*16+7)*4]).toBe(255);
+ });
+ it('preserves source and emits binary alpha and thicker lines',()=>{
+  const a=image(16,16,x=>x<8?0:255),before=a.slice();
+  const thin=contourStencilPixels(a,16,16,128,true);
+  const thick=contourStencilPixels(a,16,16,128,true,1);
+  expect(a).toEqual(before);expect(count(thick)).toBeGreaterThan(count(thin));
+  expect([...thin.slice(0,4)]).toEqual([255,255,255,0]);
+  expect([...thin.slice((8*16+7)*4,(8*16+7)*4+4)]).toEqual([0,0,0,255]);
+ });
+ it('routes both legacy modes without changing their output',()=>{
+  const a=image(16,16,(x,y)=>x<8?0:y*16);
+  const settings={threshold:128,transparent:true,thickness:1,denoise:true,minComponent:4};
+  expect(renderStencilPixels(a,16,16,{...settings,mode:'threshold'})).toEqual(stencilPixels(a,16,16,128,false,true,1,true));
+  expect(renderStencilPixels(a,16,16,{...settings,mode:'edges'})).toEqual(stencilPixels(a,16,16,128,true,true,1,true));
+ });
+ it('routes Smart Contour with its exact strength, cleanup and output settings',()=>{
+  const a=image(16,16,(x,y)=>x<8?(y<8?0:225):255);
+  const settings={mode:'contour' as const,threshold:200,transparent:true,thickness:1,denoise:false,minComponent:1};
+  const result=renderStencilPixels(a,16,16,settings);
+  expect(result).toEqual(contourStencilPixels(a,16,16,200,true,1,1));
+  expect(renderStencilPixels(a,16,16,{...settings,minComponent:256})).toEqual(contourStencilPixels(a,16,16,200,true,1,256));
+  expect(count(renderStencilPixels(a,16,16,{...settings,minComponent:256}))).toBe(0);
+ });
+ it('rejects invalid dimensions and settings',()=>{expect(()=>contourStencilPixels(new Uint8ClampedArray(4),2,2,128)).toThrow();expect(()=>contourStencilPixels(new Uint8ClampedArray(4),1,1,NaN)).toThrow();});
+});
 describe('local artwork pixels',()=>{
  it('fills the complete white canvas behind artwork with the transform reset and restores drawing state',()=>{
   const events:string[]=[];
