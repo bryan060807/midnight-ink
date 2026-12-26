@@ -181,7 +181,88 @@ export function cleanStructurePixels(source: Uint8ClampedArray, width: number, h
   }
   return result;
 }
-export type StencilMode = 'threshold' | 'edges' | 'contour' | 'structure';
+/** In-place two-sweep chessboard distance to zero; bounded, linear time. */
+function distanceToZero(distance: Uint16Array, width: number, height: number, outsideIsZero: boolean) {
+  for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+    const p=y*width+x;
+    let d=distance[p];
+    if (outsideIsZero && (x===0 || y===0 || x===width-1 || y===height-1)) d=Math.min(d,1);
+    if (x>0) d=Math.min(d,distance[p-1]+1);
+    if (y>0) {
+      d=Math.min(d,distance[p-width]+1);
+      if (x>0) d=Math.min(d,distance[p-width-1]+1);
+      if (x+1<width) d=Math.min(d,distance[p-width+1]+1);
+    }
+    distance[p]=d;
+  }
+  for (let y=height-1; y>=0; y--) for (let x=width-1; x>=0; x--) {
+    const p=y*width+x;
+    let d=distance[p];
+    if (x+1<width) d=Math.min(d,distance[p+1]+1);
+    if (y+1<height) {
+      d=Math.min(d,distance[p+width]+1);
+      if (x>0) d=Math.min(d,distance[p+width-1]+1);
+      if (x+1<width) d=Math.min(d,distance[p+width+1]+1);
+    }
+    distance[p]=d;
+  }
+}
+
+/** Hollow the interior of wide ink regions, leaving narrow strokes and boundary ink. */
+function reduceShadowMask(ink: Uint8Array, width: number, height: number, reduction: number) {
+  const strength=Math.max(0,Math.min(4,Math.round(reduction)));
+  if (strength===0) return;
+  const scale=Math.max(1,Math.min(4,Math.min(width,height)/1024));
+  const cutoff=Math.round([0,10,7,5,3][strength]*scale);
+  const boundary=Math.max(1,Math.round(scale));
+  const interior=new Uint16Array(ink.length);
+  for (let p=0; p<ink.length; p++) interior[p]=ink[p]?65535:0;
+  distanceToZero(interior,width,height,true);
+  const coreDistance=new Uint16Array(ink.length);
+  let hasCore=false;
+  for (let p=0;p<ink.length;p++){
+    if (interior[p]>cutoff) {coreDistance[p]=0;hasCore=true;}
+    else coreDistance[p]=65535;
+  }
+  if (!hasCore) return;
+  distanceToZero(coreDistance,width,height,false);
+  for (let p=0;p<ink.length;p++) {
+    if (ink[p] && interior[p]>boundary && coreDistance[p]<=cutoff) ink[p]=0;
+  }
+}
+
+function renderInkMask(ink: Uint8Array, width: number, height: number, transparent: boolean, thickness: number) {
+  const radius=Math.max(0,Math.min(3,Math.round(thickness)));
+  const result=new Uint8ClampedArray(ink.length*4);
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++){
+    let black=ink[y*width+x]!==0;
+    for (let j=-radius;j<=radius&&!black;j++) for (let i=-radius;i<=radius;i++){
+      if (x+i>=0&&x+i<width&&y+j>=0&&y+j<height&&ink[(y+j)*width+x+i]) {black=true;break;}
+    }
+    const p=(y*width+x)*4;
+    result[p]=result[p+1]=result[p+2]=black?0:255;
+    result[p+3]=transparent&&!black?0:255;
+  }
+  return result;
+}
+
+/** Select dark, sufficiently neutral ink; chromatic fills are not just grayscale shadows. */
+export function colorLineworkPixels(source: Uint8ClampedArray, width: number, height: number, darkness: number, colorTolerance = 24, transparent = false, thickness = 0, shadowReduction = 0) {
+  const n=width*height;
+  if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||n>20_000_000||source.length!==n*4||![darkness,colorTolerance,thickness,shadowReduction].every(Number.isFinite)) throw new Error('Invalid color linework settings.');
+  const limit=Math.max(0,Math.min(255,darkness));
+  const tolerance=Math.max(0,Math.min(255,colorTolerance));
+  const ink=new Uint8Array(n);
+  for(let p=0;p<n;p++){
+    const i=p*4,alpha=source[i+3]/255;
+    const max=Math.max(source[i],source[i+1],source[i+2])*alpha+255*(1-alpha);
+    const spread=(Math.max(source[i],source[i+1],source[i+2])-Math.min(source[i],source[i+1],source[i+2]))*alpha;
+    if(max<limit && spread<=tolerance) ink[p]=1;
+  }
+  reduceShadowMask(ink,width,height,shadowReduction);
+  return renderInkMask(ink,width,height,transparent,thickness);
+}
+export type StencilMode = 'threshold' | 'edges' | 'contour' | 'structure' | 'color';
 export type StencilSettings = {
   mode: StencilMode;
   threshold: number;
@@ -191,10 +272,46 @@ export type StencilSettings = {
   minComponent: number;
   suppression?: number;
   mergeStrokes?: boolean;
+  colorTolerance?: number;
+  shadowReduction?: number;
 };
+
+export type StencilPreset = {id: string; label: string; settings: Omit<StencilSettings,'transparent'>};
+
+/** Editable starting points from the artwork acceptance tests, not fixed export profiles. */
+export const STENCIL_PRESETS: readonly StencilPreset[] = [
+  {id:'fine-line',label:'Fine Line',settings:{mode:'threshold',threshold:160,thickness:0,denoise:false,minComponent:4,shadowReduction:0}},
+  {id:'detailed-illustration',label:'Detailed Illustration',settings:{mode:'structure',threshold:23,thickness:1,denoise:false,minComponent:12,suppression:3,mergeStrokes:false}},
+  {id:'black-grey',label:'Black & Grey Realism',settings:{mode:'structure',threshold:35,thickness:0,denoise:false,minComponent:18,suppression:3,mergeStrokes:false}},
+  {id:'traditional-color',label:'Traditional Color',settings:{mode:'color',threshold:65,thickness:0,denoise:false,minComponent:4,colorTolerance:24,shadowReduction:2}},
+];
+
+/** Output preferences (transparency, mirroring, print size) do not define a conversion preset. */
+export function matchingStencilPreset(settings: StencilSettings) {
+  for (const preset of STENCIL_PRESETS) {
+    const p=preset.settings;
+    if (p.mode!==settings.mode || p.threshold!==settings.threshold || p.thickness!==settings.thickness) continue;
+    if (p.mode==='threshold' && (p.denoise!==settings.denoise || (p.shadowReduction??0)!==(settings.shadowReduction??0))) continue;
+    if (p.mode==='structure' && (p.minComponent!==settings.minComponent || (p.suppression??2)!==(settings.suppression??2) || (p.mergeStrokes??true)!==(settings.mergeStrokes??true))) continue;
+    if (p.mode==='color' && ((p.colorTolerance??24)!==(settings.colorTolerance??24) || (p.shadowReduction??0)!==(settings.shadowReduction??0))) continue;
+    return preset.id;
+  }
+  return 'custom';
+}
 
 /** Shared conversion for Design Studio preview, saved revisions and exports. */
 export function renderStencilPixels(source: Uint8ClampedArray, width: number, height: number, settings: StencilSettings) {
+  if (settings.mode === 'color') {
+    return colorLineworkPixels(source,width,height,settings.threshold,settings.colorTolerance,settings.transparent,settings.thickness,settings.shadowReduction);
+  }
+  if (settings.mode === 'threshold' && settings.shadowReduction !== undefined && settings.shadowReduction !== 0) {
+    if (!Number.isFinite(settings.shadowReduction) || !Number.isFinite(settings.thickness)) throw new Error('Invalid shadow settings.');
+    const solid=stencilPixels(source,width,height,settings.threshold,false,false,0,settings.denoise);
+    const ink=new Uint8Array(width*height);
+    for (let p=0;p<ink.length;p++) ink[p]=solid[p*4]===0?1:0;
+    reduceShadowMask(ink,width,height,settings.shadowReduction);
+    return renderInkMask(ink,width,height,settings.transparent,settings.thickness);
+  }
   if (settings.mode === 'structure') {
     return cleanStructurePixels(source, width, height, settings.threshold, settings.transparent, settings.thickness, settings.minComponent, settings.suppression, settings.mergeStrokes);
   }

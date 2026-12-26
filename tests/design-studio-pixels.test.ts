@@ -1,5 +1,5 @@
 import { describe,expect,it,vi } from 'vitest';
-import { adjustPixels,fillWhiteBackground,physicalPixels,stencilPixels,contourStencilPixels,cleanStructurePixels,renderStencilPixels } from '../src/lib/design-studio-pixels';
+import { adjustPixels,fillWhiteBackground,physicalPixels,stencilPixels,contourStencilPixels,cleanStructurePixels,renderStencilPixels,colorLineworkPixels,STENCIL_PRESETS,matchingStencilPreset } from '../src/lib/design-studio-pixels';
 describe('opt-in contour engine',()=>{
  const image=(w:number,h:number,shade:(x:number,y:number)=>number,alpha=255)=>{const a=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++){const p=(y*w+x)*4;a[p]=a[p+1]=a[p+2]=shade(x,y);a[p+3]=alpha;}return a;};
  const count=(a:Uint8ClampedArray)=>a.filter((v,i)=>i%4===0&&v===0).length;
@@ -111,4 +111,57 @@ describe('local artwork pixels',()=>{
  it('distinguishes solid conversion from edges',()=>{const source=new Uint8ClampedArray(5*5*4).fill(0);for(let p=3;p<source.length;p+=4)source[p]=255;expect(stencilPixels(source,5,5,128)[(2*5+2)*4]).toBe(0);expect(stencilPixels(source,5,5,128,true)[(2*5+2)*4]).toBe(255);});
  it('computes actual 300 DPI sizing',()=>{expect(physicalPixels(25.4)).toBe(300);expect(physicalPixels(254)).toBe(3000);expect(()=>physicalPixels(0)).toThrow();});
  it('makes opaque stencil backgrounds white and thickened lines visible across transparent pixels',()=>{const input=new Uint8ClampedArray([0,0,0,255,0,0,0,0]);const opaque=stencilPixels(input,2,1,128,false,false);expect([...opaque.slice(4)]).toEqual([255,255,255,255]);const thickened=stencilPixels(input,2,1,128,false,true,1);expect([...thickened.slice(4)]).toEqual([0,0,0,255]);});
+});
+describe('color linework and stencil presets',()=>{
+ const colorImage=(w:number,h:number,pixel:(x:number,y:number)=>number[])=>{const a=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++)a.set(pixel(x,y),(y*w+x)*4);return a;};
+ const count=(a:Uint8ClampedArray)=>a.filter((v,i)=>i%4===0&&v===0).length;
+ it('uses color as well as darkness to select ink',()=>{
+  const a=new Uint8ClampedArray([20,20,20,255,5,40,10,255,180,25,25,255,255,255,255,255,0,0,0,0]);
+  const b=colorLineworkPixels(a,5,1,65,24,true);
+  expect([...b]).toEqual([0,0,0,255,255,255,255,0,255,255,255,0,255,255,255,0,255,255,255,0]);
+  expect(colorLineworkPixels(a,5,1,65,40)[4]).toBe(0);
+ });
+ it('reduces wide shadows while preserving narrow strokes and outer boundaries',()=>{
+  const a=colorImage(36,16,(x,y)=>{const ink=(x>=3&&x<=5)||(x>=15&&x<=29&&y>=3&&y<=12);return ink?[15,15,15,255]:[255,255,255,255];});
+  const before=a.slice(),raw=colorLineworkPixels(a,36,16,65,24,true,0,0),clean=colorLineworkPixels(a,36,16,65,24,true,0,4);
+  expect(count(raw)).toBe(198);expect(count(clean)).toBe(94);
+  expect(a).toEqual(before);
+  for(let y=0;y<16;y++)for(let x=3;x<=5;x++)expect(clean[(y*36+x)*4]).toBe(0);
+  expect(clean[(8*36+21)*4+3]).toBe(0);
+  expect(clean[(8*36+15)*4+3]).toBe(255);
+  expect(count(colorLineworkPixels(a,36,16,65,24,true,1,4))).toBeGreaterThan(count(clean));
+ });
+ it('preserves empty and narrow images and rejects invalid color settings',()=>{
+  const white=colorImage(8,8,()=>[255,255,255,255]);
+  expect(count(colorLineworkPixels(white,8,8,65,24,false,0,4))).toBe(0);
+  const thin=colorImage(1,8,()=>[0,0,0,255]);
+  expect(count(colorLineworkPixels(thin,1,8,65,24,false,0,4))).toBe(8);
+  expect(()=>colorLineworkPixels(white,8,8,65,NaN)).toThrow();
+  expect(()=>colorLineworkPixels(white,8,9,65)).toThrow();
+ });
+ it('keeps legacy threshold output with shadow reduction disabled',()=>{
+  const a=colorImage(24,24,(x,y)=>x>=4&&x<=19&&y>=4&&y<=19?[0,0,0,255]:[255,255,255,255]);
+  const settings={mode:'threshold' as const,threshold:128,transparent:true,minComponent:4,thickness:0,denoise:false};
+  expect(renderStencilPixels(a,24,24,{...settings,shadowReduction:0})).toEqual(stencilPixels(a,24,24,128,false,true));
+  expect(count(renderStencilPixels(a,24,24,{...settings,shadowReduction:4}))).toBe(60);
+  expect(renderStencilPixels(a,24,24,{...settings,mode:'edges',shadowReduction:4})).toEqual(stencilPixels(a,24,24,128,true,true));
+ });
+ it('routes color mode through the shared renderer with all selected options',()=>{
+  const a=colorImage(24,24,(x,y)=>x>=4&&x<=19&&y>=4&&y<=19?[10,10,10,255]:[255,255,255,255]);
+  const settings={mode:'color' as const,threshold:65,transparent:true,minComponent:4,thickness:1,denoise:false,colorTolerance:24,shadowReduction:4};
+  expect(renderStencilPixels(a,24,24,settings)).toEqual(colorLineworkPixels(a,24,24,65,24,true,1,4));
+ });
+ it('defines editable presets that become custom when a relevant control changes',()=>{
+  expect(STENCIL_PRESETS.map(p=>p.settings.mode)).toEqual(['threshold','structure','structure','color']);
+  for(const preset of STENCIL_PRESETS){
+   const settings={...preset.settings,transparent:true};
+   expect(matchingStencilPreset(settings)).toBe(preset.id);
+   expect(matchingStencilPreset({...settings,transparent:false})).toBe(preset.id);
+   expect(matchingStencilPreset({...settings,threshold:settings.threshold+1})).toBe('custom');
+  }
+  const color={...STENCIL_PRESETS[3].settings,transparent:false};
+  expect(matchingStencilPreset({...color,shadowReduction:0})).toBe('custom');
+  const fine={...STENCIL_PRESETS[0].settings,transparent:true};
+  expect(matchingStencilPreset({...fine,denoise:true})).toBe('custom');
+ });
 });
