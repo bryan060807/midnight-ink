@@ -31,3 +31,20 @@ export function paintIsolationMask(mask: Uint8ClampedArray, width: number, heigh
   for (let py = Math.max(0, Math.floor(y-radius)); py <= Math.min(height-1, Math.ceil(y+radius)); py++) for (let px = Math.max(0,Math.floor(x-radius)); px <= Math.min(width-1,Math.ceil(x+radius)); px++) if ((px-x)**2+(py-y)**2 <= radius**2) output[py*width+px] = value;
   return output;
 }
+
+/** Opt-in blackwork photo mask. Keeps dark, near-neutral ink, not a semantic body detector.
+ * RGB and original alpha remain untouched; unrelated dark objects need manual removal.
+ */
+export function blackworkPhotoMask(source: Uint8ClampedArray, width: number, height: number, darkness: number, colorTolerance: number, feather: number) {
+  const count = width * height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || count > 8_000_000 || source.length !== count * 4 || ![darkness,colorTolerance,feather].every(Number.isFinite)) throw new Error('Invalid blackwork isolation settings.');
+  const limit = Math.max(0,Math.min(255,darkness)), chroma = Math.max(0,Math.min(255,colorTolerance)), soft = Math.max(0,Math.min(64,feather));
+  const mask = new Uint8ClampedArray(count);
+  const keep = (value: number, max: number) => soft ? Math.max(0,Math.min(1,(max+soft-value)/soft)) : value <= max ? 1 : 0;
+  for (let p=0;p<count;p++) {
+    const i=p*4, r=source[i],g=source[i+1],b=source[i+2];
+    const gray=.299*r+.587*g+.114*b, spread=Math.max(r,g,b)-Math.min(r,g,b);
+    mask[p]=source[i+3]?Math.round(255*Math.min(keep(gray,limit),keep(spread,chroma))):0;
+  }
+  return mask;
+}

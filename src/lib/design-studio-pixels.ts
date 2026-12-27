@@ -262,7 +262,7 @@ export function colorLineworkPixels(source: Uint8ClampedArray, width: number, he
   reduceShadowMask(ink,width,height,shadowReduction);
   return renderInkMask(ink,width,height,transparent,thickness);
 }
-export type StencilMode = 'threshold' | 'edges' | 'contour' | 'structure' | 'color';
+export type StencilMode = 'threshold' | 'edges' | 'contour' | 'structure' | 'color' | 'blackwork';
 export type StencilSettings = {
   mode: StencilMode;
   threshold: number;
@@ -283,6 +283,7 @@ export const STENCIL_PRESETS: readonly StencilPreset[] = [
   {id:'fine-line',label:'Fine Line',settings:{mode:'threshold',threshold:160,thickness:0,denoise:false,minComponent:4,shadowReduction:0}},
   {id:'detailed-illustration',label:'Detailed Illustration',settings:{mode:'structure',threshold:23,thickness:1,denoise:false,minComponent:12,suppression:3,mergeStrokes:false}},
   {id:'black-grey',label:'Black & Grey Realism',settings:{mode:'structure',threshold:35,thickness:0,denoise:false,minComponent:18,suppression:3,mergeStrokes:false}},
+  {id:'blackwork',label:'Blackwork Contour',settings:{mode:'blackwork',threshold:128,thickness:0,denoise:false,minComponent:4}},
   {id:'traditional-color',label:'Traditional Color',settings:{mode:'color',threshold:65,thickness:0,denoise:false,minComponent:4,colorTolerance:24,shadowReduction:2}},
 ];
 
@@ -293,6 +294,7 @@ export function matchingStencilPreset(settings: StencilSettings) {
     if (p.mode!==settings.mode || p.threshold!==settings.threshold || p.thickness!==settings.thickness) continue;
     if (p.mode==='threshold' && (p.denoise!==settings.denoise || (p.shadowReduction??0)!==(settings.shadowReduction??0))) continue;
     if (p.mode==='structure' && (p.minComponent!==settings.minComponent || (p.suppression??2)!==(settings.suppression??2) || (p.mergeStrokes??true)!==(settings.mergeStrokes??true))) continue;
+    if (p.mode==='blackwork' && p.minComponent!==settings.minComponent) continue;
     if (p.mode==='color' && ((p.colorTolerance??24)!==(settings.colorTolerance??24) || (p.shadowReduction??0)!==(settings.shadowReduction??0))) continue;
     return preset.id;
   }
@@ -301,6 +303,7 @@ export function matchingStencilPreset(settings: StencilSettings) {
 
 /** Shared conversion for Design Studio preview, saved revisions and exports. */
 export function renderStencilPixels(source: Uint8ClampedArray, width: number, height: number, settings: StencilSettings) {
+  if (settings.mode === 'blackwork') return blackworkContourPixels(source,width,height,settings.threshold,settings.transparent,settings.thickness,settings.minComponent);
   if (settings.mode === 'color') {
     return colorLineworkPixels(source,width,height,settings.threshold,settings.colorTolerance,settings.transparent,settings.thickness,settings.shadowReduction);
   }
@@ -330,4 +333,35 @@ export function physicalPixels(mm: number) { if(!Number.isFinite(mm)||mm<=0||mm>
 export function adjustPixels(source: Uint8ClampedArray, brightness: number, contrast: number, grayscale: boolean, invert: boolean) {
  const output=new Uint8ClampedArray(source), factor=(259*(contrast+255))/(255*(259-contrast));
  for(let p=0;p<output.length;p+=4){const gray=source[p]*.299+source[p+1]*.587+source[p+2]*.114;for(let c=0;c<3;c++){let value=factor*((grayscale?gray:source[p+c])-128)+128+brightness;if(invert)value=255-value;output[p+c]=value;}}return output;
+}
+
+/** Trace filled blackwork regions, including negative-space holes, rather than intensity gradients. */
+export function blackworkContourPixels(source: Uint8ClampedArray, width: number, height: number, threshold: number, transparent = false, thickness = 0, minComponent = 4) {
+  const n=width*height;
+  if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||n>20_000_000||source.length!==n*4||![threshold,thickness,minComponent].every(Number.isFinite)) throw new Error('Invalid blackwork contour settings.');
+  const ink=new Uint8Array(n), queue=new Int32Array(n), limit=Math.max(0,Math.min(255,threshold));
+  for(let p=0;p<n;p++){
+    const i=p*4,a=source[i+3]/255;
+    if((.299*source[i]+.587*source[i+1]+.114*source[i+2])*a+255*(1-a)<limit) ink[p]=1;
+  }
+  // Filter only genuinely small foreground islands, not enclosed negative spaces.
+  const minimum=Math.max(1,Math.min(n,Math.round(minComponent)));
+  for(let p=0;p<n;p++)if(ink[p]===1){
+    let count=1;queue[0]=p;ink[p]=2;
+    for(let head=0;head<count;head++){
+      const q=queue[head],x=q%width,y=Math.floor(q/width);
+      for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+        if((!dx&&!dy)||x+dx<0||x+dx>=width||y+dy<0||y+dy>=height)continue;
+        const v=(y+dy)*width+x+dx;
+        if(ink[v]===1){ink[v]=2;queue[count++]=v;}
+      }
+    }
+    if(count<minimum)for(let i=0;i<count;i++)ink[queue[i]]=0;
+  }
+  const boundary=new Uint8Array(n);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const p=y*width+x;
+    if(ink[p]&&(x===0||x===width-1||y===0||y===height-1||!ink[p-1]||!ink[p+1]||!ink[p-width]||!ink[p+width]))boundary[p]=1;
+  }
+  return renderInkMask(boundary,width,height,transparent,thickness);
 }

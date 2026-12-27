@@ -1,6 +1,6 @@
 'use client';
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
-import { applyAlphaMask, isolateBackground, paintIsolationMask } from '@/lib/body-studio-isolation';
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
+import { applyAlphaMask, blackworkPhotoMask, isolateBackground, paintIsolationMask } from '@/lib/body-studio-isolation';
 
 type Props = { asset: { id: string; url: string; width: number; height: number }; onApply: (file: File) => Promise<void>; onClose: () => void; initialMask?: Uint8ClampedArray; comparisonUrl?: string; initialMaskUrl?: string };
 const checker = { backgroundColor: '#ddd', backgroundImage: 'conic-gradient(#aaa 25%, transparent 0 50%, #aaa 0 75%, transparent 0)', backgroundSize: '20px 20px' };
@@ -8,6 +8,7 @@ export default function BodyStudioIsolation({ asset, onApply, onClose, initialMa
   const [source, setSource] = useState<ImageData | null>(null), [color, setColor] = useState('#ffffff');
   const [tolerance, setTolerance] = useState(22), [feather, setFeather] = useState(12), [brush, setBrush] = useState(12);
   const [preset, setPreset] = useState('white');
+  const [inkDarkness,setInkDarkness]=useState(125), [inkChroma,setInkChroma]=useState(65);
   const [tool, setTool] = useState<'sample'|'remove'|'restore'>('sample'), [original, setOriginal] = useState(false);
   const [mask, setMask] = useState<Uint8ClampedArray | null>(null), [past, setPast] = useState<Uint8ClampedArray[]>([]);
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [ready, setReady] = useState(false);
@@ -23,30 +24,37 @@ export default function BodyStudioIsolation({ asset, onApply, onClose, initialMa
     return ()=>{cancelled=true;};
   }, [asset.url, initialMask, initialMaskUrl]);
   useEffect(() => { if (!source || !canvas.current) return; const target=canvas.current; target.width=source.width;target.height=source.height; const context=target.getContext('2d'); if(context)context.putImageData(new ImageData(new Uint8ClampedArray(original || !mask ? source.data : applyAlphaMask(source.data,mask)),source.width,source.height),0,0); activeMask.current=mask; },[source,mask,original]);
-  const lastSettings = useRef(color + ':' + tolerance + ':' + feather);
-  useEffect(() => {
-    const settings = color + ':' + tolerance + ':' + feather;
-    if (!source || !ready || settings === lastSettings.current) return;
-    lastSettings.current = settings;
-    const timer = setTimeout(() => {
-      const rgb = [1,3,5].map(i => parseInt(color.slice(i,i+2),16)) as [number,number,number];
-      const result = isolateBackground(source.data,source.width,source.height,{color:rgb,tolerance,feather});
-      const next = new Uint8ClampedArray(source.width*source.height);
-      for(let p=0;p<next.length;p++) next[p]=source.data[p*4+3] ? Math.round(result[p*4+3]*255/source.data[p*4+3]) : 0;
-      setMask(next); setPast([]);
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [source,color,tolerance,feather,ready]);
-  function preview() { if(!source)return; const rgb=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)) as [number,number,number]; const result=isolateBackground(source.data,source.width,source.height,{color:rgb,tolerance,feather}); const next=new Uint8ClampedArray(source.width*source.height); for(let p=0;p<next.length;p++)next[p]=source.data[p*4+3] ? Math.round(result[p*4+3]*255/source.data[p*4+3]) : 0; if(mask)setPast(items=>[...items,mask].slice(-historyLimit));setMask(next);setOriginal(false);setReady(true); }
+  const buildMask=useCallback((frame:ImageData)=>{
+    if(preset==='blackwork')return blackworkPhotoMask(frame.data,frame.width,frame.height,inkDarkness,inkChroma,feather);
+    const rgb=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)) as [number,number,number];
+    const result=isolateBackground(frame.data,frame.width,frame.height,{color:rgb,tolerance,feather});
+    const next=new Uint8ClampedArray(frame.width*frame.height);
+    for(let p=0;p<next.length;p++)next[p]=frame.data[p*4+3]?Math.round(result[p*4+3]*255/frame.data[p*4+3]):0;
+    return next;
+  },[preset,color,tolerance,feather,inkDarkness,inkChroma]);
+  const settingsKey=[preset,color,tolerance,feather,inkDarkness,inkChroma].join(':');
+  const lastSettings=useRef(settingsKey);
+  useEffect(()=>{
+    if(!source||!ready||lastSettings.current===settingsKey)return;
+    const timer=setTimeout(()=>{
+      if(lastSettings.current===settingsKey)return;
+      lastSettings.current=settingsKey;
+      const previous=activeMask.current;
+      if(previous)setPast(items=>[...items,previous].slice(-historyLimit));
+      setMask(buildMask(source));setOriginal(false);
+    },180);
+    return()=>clearTimeout(timer);
+  },[source,ready,settingsKey,buildMask,historyLimit]);
+  function preview() { if(!source)return; const next=buildMask(source); lastSettings.current=settingsKey; if(mask)setPast(items=>[...items,mask].slice(-historyLimit));setMask(next);setOriginal(false);setReady(true); }
   function paint(event: PointerEvent<HTMLCanvasElement>) { if(!source || !canvas.current)return; const bounds=canvas.current.getBoundingClientRect(),x=Math.max(0,Math.min(source.width-1,(event.clientX-bounds.left)/bounds.width*source.width)),y=Math.max(0,Math.min(source.height-1,(event.clientY-bounds.top)/bounds.height*source.height)); if(tool==='sample'){const p=(Math.floor(y)*source.width+Math.floor(x))*4;setPreset('custom');setColor('#'+Array.from(source.data.slice(p,p+3)).map(v=>v.toString(16).padStart(2,'0')).join(''));return;} if(!stroke.current || !activeMask.current)return;let next:Uint8ClampedArray=new Uint8ClampedArray(activeMask.current);const previous=lastPoint.current??{x,y};const steps=Math.max(1,Math.ceil(Math.hypot(x-previous.x,y-previous.y)/Math.max(1,brush/2)));for(let step=1;step<=steps;step++)next=paintIsolationMask(next,source.width,source.height,previous.x+(x-previous.x)*step/steps,previous.y+(y-previous.y)*step/steps,brush,tool==='restore'?255:0,true);lastPoint.current={x,y};activeMask.current=next;setMask(next);setOriginal(false); }
   function finish(cancel=false){if(!stroke.current)return;if(cancel){setMask(stroke.current);activeMask.current=stroke.current;}else setPast(items=>[...items,stroke.current!].slice(-historyLimit));stroke.current=null;lastPoint.current=null;}
   async function apply(){if(!canvas.current||!mask||!source)return;setBusy(true);setError('');try{const work=document.createElement('canvas');work.width=source.width;work.height=source.height;const context=work.getContext('2d');if(!context)throw new Error('Canvas unavailable.');context.putImageData(new ImageData(new Uint8ClampedArray(applyAlphaMask(source.data,mask)),source.width,source.height),0,0);const blob=await new Promise<Blob|null>(resolve=>work.toBlob(resolve,'image/png'));if(!blob||blob.size>10*1024*1024)throw new Error('Transparent PNG exceeds the 10 MB upload limit.');await onApply(new File([blob],'isolated-artwork.png',{type:'image/png'}));}catch(cause){setError(cause instanceof Error?cause.message:'Isolation failed.');}finally{setBusy(false);}}
   return <section ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Isolate Artwork" className="bs-isolation" onKeyDown={event=>{event.stopPropagation();if(event.key==='Escape'){event.preventDefault();if(stroke.current)finish(true);else if(!busy)onClose();}if(event.key==='Tab'){const controls=Array.from(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]')??[]).filter(node=>node.getClientRects().length>0);const first=controls[0],last=controls.at(-1);if(!first){event.preventDefault();return;}if(event.shiftKey&&(document.activeElement===first||document.activeElement===panel.current)){event.preventDefault();last?.focus();}else if(!event.shiftKey&&(document.activeElement===last||document.activeElement===panel.current)){event.preventDefault();first.focus();}}}}>
-    <h3>Isolate Artwork</h3><p>Local color isolation preserves pixels and enclosed details. Complex scenes need manual correction or a configured segmentation provider. No image leaves this browser during local preview.</p>
-    <div className="bs-toolbar"><label>Background <select value={preset} onChange={event=>{setPreset(event.target.value);setColor(event.target.value==='black'?'#000000':event.target.value==='white'?'#ffffff':'#808080');}}><option value="white">White</option><option value="black">Black</option><option value="custom">Custom / sampled</option></select></label><label>Color <input type="color" value={color} onChange={event=>{setColor(event.target.value);setPreset('custom');}}/></label><label>Tolerance <input type="range" min="0" max="180" value={tolerance} onChange={event=>setTolerance(+event.target.value)}/>{tolerance}</label><label>Feather <input type="range" min="0" max="64" value={feather} onChange={event=>setFeather(+event.target.value)}/>{feather}</label><button type="button" disabled={!source||busy} onClick={preview}>Preview isolation</button></div>
+    <h3>Isolate Artwork</h3><p>Choose a background color for artwork, or Blackwork photo to retain dark, near-neutral ink. Crop reference photos closely and remove unrelated dark objects manually. Local preview runs in your browser.</p>
+    <div className="bs-toolbar"><label>Background <select value={preset} onChange={event=>{setPreset(event.target.value);setColor(event.target.value==='black'?'#000000':event.target.value==='white'?'#ffffff':'#808080');}}><option value="white">White</option><option value="black">Black</option><option value="custom">Custom / sampled</option><option value="blackwork">Blackwork photo</option></select></label>{preset==='blackwork'?<><label>Ink darkness <input type="range" min="0" max="255" value={inkDarkness} onChange={event=>setInkDarkness(+event.target.value)}/>{inkDarkness}</label><label>Ink color tolerance <input type="range" min="0" max="255" value={inkChroma} onChange={event=>setInkChroma(+event.target.value)}/>{inkChroma}</label></>:<><label>Color <input type="color" value={color} onChange={event=>{setColor(event.target.value);setPreset('custom');}}/></label><label>Tolerance <input type="range" min="0" max="180" value={tolerance} onChange={event=>setTolerance(+event.target.value)}/>{tolerance}</label></>}<label>Feather <input type="range" min="0" max="64" value={feather} onChange={event=>setFeather(+event.target.value)}/>{feather}</label><button type="button" disabled={!source||busy} onClick={preview}>Preview isolation</button></div>
     <div className="bs-toolbar"><label>Correction tool <select value={tool} onChange={event=>setTool(event.target.value as typeof tool)}><option value="sample">Eyedropper</option><option value="remove">Remove mask</option><option value="restore">Restore mask</option></select></label><label>Brush radius (image pixels)<input type="range" min="1" max="150" value={brush} onChange={event=>setBrush(+event.target.value)}/>{brush}</label><button type="button" disabled={!past.length||busy} onClick={()=>{setMask(past.at(-1)!);setPast(items=>items.slice(0,-1));}}>Undo mask</button><label><input type="checkbox" checked={original} onChange={event=>setOriginal(event.target.checked)}/>Compare original</label></div>
     <div style={{...checker,maxHeight:'48vh',overflow:'auto'}}>{original && comparisonUrl && <img src={comparisonUrl} alt="Original artwork before AI isolation" style={{width:'100%',height:'auto'}}/>}<canvas ref={canvas} aria-label="Artwork isolation preview; use eyedropper or paint mask with pointer" style={{display:original&&comparisonUrl?'none':'block',width:'100%',height:'auto',touchAction:'none'}} onPointerDown={event=>{if(busy)return;event.currentTarget.setPointerCapture(event.pointerId);if(tool!=='sample'&&mask){stroke.current=mask;activeMask.current=mask;}paint(event);}} onPointerMove={event=>{if(stroke.current)paint(event);}} onPointerUp={()=>finish()} onPointerCancel={()=>finish(true)}/></div>
-    <p>Color and edge settings update the preview and reset manual corrections; refine after setting them. Preview before applying. Restore fine lettering and interior white details with the restore brush. Undo affects one completed brush stroke. Escape cancels a stroke. The original asset stays unchanged.</p>{error&&<p role="alert">{error}</p>}
+    <p>After the first preview, settings regenerate the mask. Undo mask restores the previous mask; refine with the brush after adjusting settings. Preview before applying. Restore fine lettering and interior white details with the restore brush. Undo affects one completed brush stroke. Escape cancels a stroke. The original asset stays unchanged.</p>{error&&<p role="alert">{error}</p>}
     <button type="button" disabled={!ready||busy||!mask} onClick={()=>void apply()}>{busy?'Saving transparent artwork…':'Apply as separate transparent PNG'}</button><button type="button" disabled={busy} onClick={onClose}>Close isolation</button>
   </section>;
 }

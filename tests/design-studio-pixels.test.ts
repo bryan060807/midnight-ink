@@ -1,5 +1,5 @@
 import { describe,expect,it,vi } from 'vitest';
-import { adjustPixels,fillWhiteBackground,physicalPixels,stencilPixels,contourStencilPixels,cleanStructurePixels,renderStencilPixels,colorLineworkPixels,STENCIL_PRESETS,matchingStencilPreset } from '../src/lib/design-studio-pixels';
+import { adjustPixels,fillWhiteBackground,physicalPixels,stencilPixels,contourStencilPixels,cleanStructurePixels,renderStencilPixels,colorLineworkPixels,blackworkContourPixels,STENCIL_PRESETS,matchingStencilPreset } from '../src/lib/design-studio-pixels';
 describe('opt-in contour engine',()=>{
  const image=(w:number,h:number,shade:(x:number,y:number)=>number,alpha=255)=>{const a=new Uint8ClampedArray(w*h*4);for(let y=0;y<h;y++)for(let x=0;x<w;x++){const p=(y*w+x)*4;a[p]=a[p+1]=a[p+2]=shade(x,y);a[p+3]=alpha;}return a;};
  const count=(a:Uint8ClampedArray)=>a.filter((v,i)=>i%4===0&&v===0).length;
@@ -152,16 +152,39 @@ describe('color linework and stencil presets',()=>{
   expect(renderStencilPixels(a,24,24,settings)).toEqual(colorLineworkPixels(a,24,24,65,24,true,1,4));
  });
  it('defines editable presets that become custom when a relevant control changes',()=>{
-  expect(STENCIL_PRESETS.map(p=>p.settings.mode)).toEqual(['threshold','structure','structure','color']);
+  expect(STENCIL_PRESETS.map(p=>p.settings.mode)).toEqual(['threshold','structure','structure','blackwork','color']);
   for(const preset of STENCIL_PRESETS){
    const settings={...preset.settings,transparent:true};
    expect(matchingStencilPreset(settings)).toBe(preset.id);
    expect(matchingStencilPreset({...settings,transparent:false})).toBe(preset.id);
    expect(matchingStencilPreset({...settings,threshold:settings.threshold+1})).toBe('custom');
   }
-  const color={...STENCIL_PRESETS[3].settings,transparent:false};
+  const color={...STENCIL_PRESETS.find(p=>p.id==='traditional-color')!.settings,transparent:false};
   expect(matchingStencilPreset({...color,shadowReduction:0})).toBe('custom');
   const fine={...STENCIL_PRESETS[0].settings,transparent:true};
   expect(matchingStencilPreset({...fine,denoise:true})).toBe('custom');
+ });
+});
+
+describe('blackwork contours',()=>{
+ it('traces the outer and inner boundaries, preserving negative spaces and rejecting isolated noise',()=>{
+  const w=15,h=15,a=new Uint8ClampedArray(w*h*4).fill(255);
+  for(let y=2;y<=12;y++)for(let x=2;x<=12;x++){
+   if(x>=6&&x<=8&&y>=6&&y<=8)continue;
+   a.set([0,0,0,255],(y*w+x)*4);
+  }
+  a.set([0,0,0,255],0);
+  const before=a.slice(),b=blackworkContourPixels(a,w,h,128,true,0,4);
+  const alpha=(x:number,y:number)=>b[(y*w+x)*4+3];
+  expect(alpha(2,7)).toBe(255);expect(alpha(5,7)).toBe(255);
+  expect(alpha(3,7)).toBe(0);expect(alpha(7,7)).toBe(0);expect(alpha(0,0)).toBe(0);
+  expect(a).toEqual(before);
+  expect(renderStencilPixels(a,w,h,{mode:'blackwork',threshold:128,transparent:true,thickness:0,denoise:false,minComponent:4})).toEqual(b);
+ });
+ it('ignores transparent RGB and retains narrow dark lines',()=>{
+  const a=new Uint8ClampedArray(5*5*4);
+  for(let y=0;y<5;y++)a[(y*5+2)*4+3]=255;
+  const b=blackworkContourPixels(a,5,5,128,true,0,1);
+  expect(b.filter((v,i)=>i%4===3&&v===255)).toHaveLength(5);
  });
 });
